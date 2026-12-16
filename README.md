@@ -17,3 +17,5 @@ Web v0.2.0 reads the catalog's optional payment channels. In addition to automat
 Web v0.2.1 displays the quoted prices and license durations of available editions, coupon savings and the exact amount to transfer. Submitted requests use the server price snapshot.
 
 Web v0.2.2 reads optional channelModes from the catalog. It prefers production choices, labels sandbox choices and submits the chosen mode. Older gateways use the catalog mode. Hosts may supply a Confirmation component for cancellation and license transfer. The default is an inline React confirmation.
+
+Web v0.2.3 lets verified buyers install or switch an existing online license when the store advertises canInstall. This action keeps the original grant and expiry. Changing the binding remains a separate, confirmed transfer.

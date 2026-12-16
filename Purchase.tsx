@@ -393,6 +393,7 @@ export function PurchasePanel({
   const [choices, choose] = useState<{
     token: string;
     items: Grant[];
+    canInstall?: boolean;
     mode: string;
   }>();
   const [moved, deliver] = useState<{ vk: object; mode: string }>();
@@ -454,7 +455,7 @@ export function PurchasePanel({
           </details>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !!prompt}
             onClick={() => {
               move(!moving);
               report("");
@@ -466,14 +467,14 @@ export function PurchasePanel({
           >
             {moving
               ? t("返回购买", "Back to purchase")
-              : t("邮箱验证迁移授权", "Transfer by email")}
+              : t("我的授权 · 邮箱验证", "My licenses · Verify email")}
           </button>
           {moving ? (
             <section>
               <p>
                 {t(
-                  "仅适用于商城在线授权。验证码发送至购买邮箱。迁移将撤销旧授权，保留原到期日。旧设备离线时最多还可用 7 天。",
-                  "Online licenses only. A code goes to the purchase email. Transfer revokes the old license and preserves expiry. Offline devices may retain access for up to 7 days.",
+                  "通过购买邮箱查看在线授权。同一实例可安装或切换正式授权。更换设备或绑定地址时才需要迁移。迁移将撤销旧授权，保留原到期日。旧设备离线时最多还可用 7 天。",
+                  "Verify your purchase email to install or switch online licenses on this instance. Transfer only when changing the device or host. Transfer revokes the old license and preserves expiry. Offline devices may retain access for up to 7 days.",
                 )}
               </p>
               {moved ? (
@@ -513,7 +514,12 @@ export function PurchasePanel({
                       const domain = String(
                         new FormData(e.currentTarget).get("host"),
                       ).trim();
-                      if (prompt || busy) return;
+                      if (
+                        prompt ||
+                        busy ||
+                        !e.currentTarget.querySelector("details[open]")
+                      )
+                        return;
                       ask({
                         title: t("确认迁移", "Confirm transfer"),
                         message:
@@ -546,7 +552,7 @@ export function PurchasePanel({
                     <label>
                       {t("选择授权", "Choose license")}
                       <select
-                        disabled={!!prompt}
+                        disabled={!!prompt || busy}
                         value={selected}
                         onChange={(e) => select(+e.target.value)}
                       >
@@ -564,25 +570,76 @@ export function PurchasePanel({
                         en ? "en" : "zh-CN",
                       )}
                     </small>
-                    <label>
-                      {t(
-                        "新域名或 IPv4（不含端口）",
-                        "New domain or IPv4 without port",
+                    {choices.canInstall && choices.mode === "production" ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy || !!prompt}
+                          onClick={() =>
+                            void run(async () => {
+                              const result = await request<{
+                                mode: string;
+                                vk: object;
+                              }>("/transfer/current", {
+                                id: current.id,
+                                grant: current.grant,
+                                token: choices.token,
+                              });
+                              if (result.mode !== "production" || !result.vk)
+                                throw Error(
+                                  t(
+                                    "无法安装此授权",
+                                    "Cannot install this license",
+                                  ),
+                                );
+                              await install(JSON.stringify(result.vk));
+                            })
+                          }
+                        >
+                          {t(
+                            "安装或切换到此授权",
+                            "Install or switch to this license",
+                          )}
+                        </button>
+                        <small>
+                          {t(
+                            "将替换当前实例的授权，不会撤销其他授权。切换到较低版本可能减少可用名额。",
+                            "Replaces the current license on this instance without revoking other licenses. A lower tier may reduce capacity.",
+                          )}
+                        </small>
+                      </>
+                    ) : choices.mode === "sandbox" ? (
+                      <small>
+                        {t(
+                          "沙箱授权仅供测试，无法安装到正式版。",
+                          "Sandbox licenses cannot be installed in production.",
+                        )}
+                      </small>
+                    ) : null}
+                    <details key={current.grant}>
+                      <summary>
+                        {t("更换设备或绑定地址", "Change device or host")}
+                      </summary>
+                      <label>
+                        {t(
+                          "新域名或 IPv4（不含端口）",
+                          "New domain or IPv4 without port",
+                        )}
+                        <input
+                          name="host"
+                          readOnly={!!prompt}
+                          required
+                          defaultValue={host}
+                        />
+                      </label>
+                      {prompt ? (
+                        confirmation()
+                      ) : (
+                        <button disabled={busy}>
+                          {t("迁移并重新签发", "Transfer and reissue")}
+                        </button>
                       )}
-                      <input
-                        name="host"
-                        readOnly={!!prompt}
-                        required
-                        defaultValue={host}
-                      />
-                    </label>
-                    {prompt ? (
-                      confirmation()
-                    ) : (
-                      <button disabled={busy}>
-                        {t("迁移并重新签发", "Transfer and reissue")}
-                      </button>
-                    )}
+                    </details>
                   </form>
                 ) : (
                   <p>{t("没有可迁移的授权", "No eligible licenses")}</p>
@@ -656,8 +713,8 @@ export function PurchasePanel({
                   <label className="agree">
                     <input type="checkbox" required />
                     {t(
-                      "我同意按上述隐私条款验证邮箱和迁移授权。",
-                      "I agree to email verification and transfer under the privacy terms above.",
+                      "我同意按上述隐私条款验证邮箱、查询和管理授权。",
+                      "I agree to email verification and license management under the privacy terms above.",
                     )}
                   </label>
                   <button disabled={busy}>
