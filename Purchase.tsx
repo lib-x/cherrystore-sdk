@@ -609,7 +609,7 @@ export function PurchasePanel({
                   {order.state === "pending" && (
                     <>
                       <form
-                        action={gateway + "/checkout"}
+                        action={gateway + "/api/checkout"}
                         method="post"
                         target="_blank"
                         rel="noopener noreferrer"

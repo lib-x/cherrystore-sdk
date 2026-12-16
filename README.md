@@ -7,3 +7,5 @@ Implement `Product` with the application's canonical HTTPS origin (no trailing s
 The React component is distributed from tagged GitHub sources. Pass a fixed gateway, product ID, localized usage terms, support contact and installation callback. Never use an untrusted gateway from a URL parameter. Order receipts, license tokens, email addresses, host names and device credentials must not be logged. Redaction in the interface does not conceal the destination of a network request.
 
 Apache-2.0
+
+Web v0.1.2 submits the payment form to `POST /api/checkout`. Configure the gateway as the HTTPS origin, without a path prefix.
