@@ -7,7 +7,11 @@ type Offer = {
 };
 type Catalog = { channels?: string[]; mode: string; items: Offer[] };
 type Ticket = { id: string; token: string };
+type PriceRow = { id: string; label: string; days: number; total: number };
 type Order = {
+  editions?: PriceRow[];
+  sku: string;
+  days: number;
   qrVersion?: string;
   channel?: string;
   deadline?: number;
@@ -135,6 +139,60 @@ export function PurchasePanel({
     image: string | null;
   }>();
   const manualOrder = order?.channel && order.channel !== "alipay";
+  function transferPrices(
+    rows: PriceRow[],
+    selected: string,
+    total: number,
+    sandbox: boolean,
+    preview = false,
+  ) {
+    const current = rows.find((r) => r.id === selected);
+    return (
+      <div className="cherry-prices">
+        <b>
+          {preview
+            ? t("各版本售价", "Edition prices")
+            : t("申请时各版本售价", "Edition prices at submission")}
+        </b>
+        {rows.map((r) => (
+          <div
+            key={r.id}
+            className="cherry-price-row"
+            aria-current={r.id === selected ? "true" : undefined}
+          >
+            <span>
+              {r.id === selected ? t("已选 · ", "Selected · ") : ""}
+              {edition(r.label)} · {r.days}
+              {t(" 天", " days")}
+            </span>
+            <span>{money(r.total)}</span>
+          </div>
+        ))}
+        {current && current.total > total && (
+          <div className="cherry-price-row">
+            <span>{t("折扣码减免", "Coupon discount")}</span>
+            <span>−{money(current.total - total)}</span>
+          </div>
+        )}
+        <div className="cherry-price-row cherry-due">
+          <b>
+            {sandbox
+              ? t("模拟金额 · 请勿付款", "Test amount · do not pay")
+              : t("本次应转", "Transfer amount")}
+          </b>
+          <b>{money(total)}</b>
+        </div>
+        {!sandbox && (
+          <small>
+            {t(
+              "静态收款码不会自动填写金额。请只转本次应转金额，其他版本价格仅供对照。",
+              "Enter only the transfer amount shown above. Static QR codes do not fill it in. Other editions are for comparison.",
+            )}
+          </small>
+        )}
+      </div>
+    );
+  }
   const afterPay = t(
     "付款后请邮件联系 {contact}，附上申请编号。核实到账后人工发放授权，请勿重复付款。",
     "After payment, email {contact} with your request ID. Your license will be issued manually after payment is verified. Do not pay twice.",
@@ -671,6 +729,17 @@ export function PurchasePanel({
                           )}
                         </span>
                       )}
+                      {!needsQuote &&
+                        transferPrices(
+                          catalog!.items.map(({ sku, total }) => ({
+                            ...sku,
+                            total,
+                          })),
+                          offer.sku.id,
+                          applied?.total ?? offer.total,
+                          catalog?.mode === "sandbox",
+                          true,
+                        )}
                       <label className="agree">
                         <input name="manualConsent" type="checkbox" required />
                         {afterPay}
@@ -808,6 +877,19 @@ export function PurchasePanel({
                               {t("查看收款码", "Show payment QR")} ·{" "}
                               {money(order.total)}
                             </button>
+                          )}
+                          {transferPrices(
+                            order.editions ?? [
+                              {
+                                id: order.sku,
+                                label: order.label,
+                                days: order.days,
+                                total: order.total,
+                              },
+                            ],
+                            order.sku,
+                            order.total,
+                            order.mode === "sandbox",
                           )}
                           {order.mode !== "sandbox" && <span>{afterPay}</span>}
                           <a href={emailRequest}>

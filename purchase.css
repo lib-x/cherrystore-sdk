@@ -102,3 +102,26 @@ details.cherry-buy {
   max-width: 100%;
   padding-block: 8px;
 }
+.cherry-buy .cherry-prices {
+  display: grid;
+  gap: 6px;
+  padding-block: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.cherry-buy .cherry-price-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cherry-buy .cherry-price-row > :last-child {
+  white-space: nowrap;
+}
+.cherry-buy .cherry-price-row[aria-current] {
+  font-weight: 600;
+}
+.cherry-buy .cherry-due {
+  padding: 9px 10px;
+  border-radius: 7px;
+  color: white;
+  background: #176154;
+}
