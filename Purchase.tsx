@@ -1,7 +1,17 @@
 import * as React from "react";
 import { useState, useEffect, useRef } from "react";
 import "./purchase.css";
+type Renewal = {
+  sku: string;
+  mode: string;
+  token: string;
+  permit: string;
+  domain: string;
+  email: string;
+  end: number;
+};
 type Offer = {
+  renewTotal?: number;
   sku: { id: string; label: string; days: number; tier: number };
   total: number;
 };
@@ -14,6 +24,8 @@ type Catalog = {
 type Ticket = { id: string; token: string };
 type PriceRow = { id: string; label: string; days: number; total: number };
 type Order = {
+  renewal?: boolean;
+  end?: number;
   editions?: PriceRow[];
   sku: string;
   days: number;
@@ -74,6 +86,7 @@ export function PurchasePanel({
   support,
   brand,
   install,
+  renew,
   host = location.hostname,
   email = "",
   owner = "",
@@ -85,6 +98,7 @@ export function PurchasePanel({
   usage: string;
   support: string;
   brand: readonly [string, string];
+  renew?: () => Promise<unknown>;
   install: (file: string) => Promise<void>;
   host?: string;
   email?: string;
@@ -162,7 +176,21 @@ export function PurchasePanel({
     [error, report] = useState(""),
     [busy, lock] = useState(false);
   const retry = useRef({ body: "", token: "" });
-  const offer = catalog?.items[index];
+  const [extension, extend] = useState<Renewal>();
+  const offers = catalog?.items.map((o) =>
+    extension ? { ...o, total: o.renewTotal ?? o.total } : o,
+  );
+  const offer = extension
+    ? offers?.find((o) => o.sku.id === extension.sku)
+    : offers?.[index];
+  function resetOffer(value?: Renewal) {
+    extend(value);
+    pick(0);
+    setQuote(undefined);
+    setCode("");
+    chooseChannel("");
+    report("");
+  }
   const names: Record<string, string> = {
     alipay: t("支付宝自动收款", "Alipay checkout"),
     wechat: t("微信扫码 · 人工确认", "WeChat Pay · manual review"),
@@ -179,11 +207,13 @@ export function PurchasePanel({
               Number(modeOf(a) === "sandbox") - Number(modeOf(b) === "sandbox"),
           )
       : (catalog?.channels ?? ["alipay"])
-  ).filter(
-    (c) =>
-      c === "alipay" ||
-      (Boolean(contact) && ["wechat", "alipay_qr", "email"].includes(c)),
-  );
+  )
+    .filter(
+      (c) =>
+        c === "alipay" ||
+        (Boolean(contact) && ["wechat", "alipay_qr", "email"].includes(c)),
+    )
+    .filter((c) => !extension || extension.mode === modeOf(c));
   const [choice, chooseChannel] = useState("");
   const channel = channels.includes(choice) ? choice : channels[0];
   const mode = modeOf(channel);
@@ -301,6 +331,7 @@ export function PurchasePanel({
   const needsQuote = !!code.trim() && !applied;
 
   const states: Record<string, string> = {
+    renewed: t("已续期", "Renewed"),
     pending: t("等待付款", "Awaiting payment"),
     closing: t("取消中", "Closing"),
     closed: t("已取消", "Closed"),
@@ -411,7 +442,9 @@ export function PurchasePanel({
       className="cherry-buy"
       onToggle={(e) => show(e.currentTarget.open)}
     >
-      <summary>{t("购买或迁移授权", "Buy or transfer a license")}</summary>
+      <summary>
+        {t("购买、续期或迁移授权", "Buy, renew or transfer a license")}
+      </summary>
       {open && (
         <>
           <details className="purchase-terms">
@@ -457,6 +490,7 @@ export function PurchasePanel({
             type="button"
             disabled={busy || !!prompt}
             onClick={() => {
+              resetOffer();
               move(!moving);
               report("");
               sendTo("");
@@ -725,6 +759,56 @@ export function PurchasePanel({
             </section>
           ) : (
             <>
+              {!ticket && renew && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (extension) {
+                      resetOffer();
+                      return;
+                    }
+                    void run(async () => {
+                      try {
+                        const r = (await renew()) as Renewal;
+                        if (!r?.permit || !r.token || !r.sku || !r.end)
+                          throw Error();
+                        resetOffer(r);
+                      } catch {
+                        report(
+                          t(
+                            "无法验证当前在线授权。请检查设备时间、商城连接和待处理的续期订单。离线授权不支持在线续期。",
+                            "Cannot verify the installed online license. Check your clock, store connection and pending renewals. Offline licenses are not eligible.",
+                          ),
+                        );
+                      }
+                    });
+                  }}
+                >
+                  {extension
+                    ? t("返回新开", "Back to new purchase")
+                    : t("续期当前授权", "Renew current license")}
+                </button>
+              )}
+              {!ticket && extension && (
+                <div className="cherry-contact">
+                  <b>
+                    {t("续期", "Renewal")} · {t("原到期日", "Current expiry")}{" "}
+                    {new Date(extension.end * 1000).toLocaleDateString(
+                      en ? "en" : "zh-CN",
+                    )}
+                  </b>
+                  {offer && (
+                    <span>
+                      {t("确认收款后增加", "Once paid, add ")} {offer.sku.days}{" "}
+                      {t(
+                        "天，保留剩余时间。已过期从收款时起算。",
+                        "days. Unused time carries over. Lapsed licenses restart upon payment.",
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
               {(order?.mode ?? (channel ? mode : undefined)) === "sandbox" && (
                 <strong>
                   {t(
@@ -735,6 +819,7 @@ export function PurchasePanel({
               )}
               {!ticket && offer && channels.length > 0 && (
                 <form
+                  key={extension?.token ?? "new"}
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (needsQuote || busy) return;
@@ -742,6 +827,7 @@ export function PurchasePanel({
                     const remember = manual && fields.has("remember");
                     const data = {
                       channel,
+                      permit: extension?.permit,
                       manual_consent: manual && fields.has("manualConsent"),
                       product,
                       sku: offer.sku.id,
@@ -763,7 +849,7 @@ export function PurchasePanel({
                             (v) => v.toString(16).padStart(2, "0"),
                           ).join(""),
                         };
-                      const token = retry.current.token;
+                      const token = extension?.token ?? retry.current.token;
                       const { id } = await request<{ id: string }>("/orders", {
                         ...data,
                         token,
@@ -779,13 +865,18 @@ export function PurchasePanel({
                   <label>
                     {t("授权版本", "Edition")}
                     <select
-                      value={index}
+                      disabled={!!extension}
+                      value={
+                        extension
+                          ? offers?.findIndex((o) => o.sku.id === extension.sku)
+                          : index
+                      }
                       onChange={(e) => {
                         pick(Number(e.target.value));
                         setQuote(undefined);
                       }}
                     >
-                      {catalog?.items.map(({ sku, total }, i) => (
+                      {offers?.map(({ sku, total }, i) => (
                         <option key={sku.id} value={i}>
                           {edition(sku.label)} · {sku.days}
                           {t(" 天", " days")} · {money(total)}
@@ -795,7 +886,12 @@ export function PurchasePanel({
                   </label>
                   <label>
                     {t("绑定地址（不含端口）", "Host without port")}
-                    <input name="domain" required defaultValue={host} />
+                    <input
+                      name="domain"
+                      required
+                      readOnly={!!extension}
+                      defaultValue={extension?.domain ?? host}
+                    />
                   </label>
                   <label>
                     {t("收件邮箱", "Delivery email")}
@@ -804,7 +900,8 @@ export function PurchasePanel({
                       name="email"
                       required
                       maxLength={64}
-                      defaultValue={email}
+                      readOnly={!!extension}
+                      defaultValue={extension?.email ?? email}
                     />
                   </label>
                   <small>
@@ -835,7 +932,7 @@ export function PurchasePanel({
                           const sku = offer.sku.id;
                           const { total } = await request<{ total: number }>(
                             "/quote",
-                            { sku, code: code.trim() },
+                            { sku, code: code.trim(), renewal: !!extension },
                           );
                           setQuote({ sku, total, code: code.trim() });
                         })
@@ -879,7 +976,7 @@ export function PurchasePanel({
                       )}
                       {!needsQuote &&
                         transferPrices(
-                          catalog!.items.map(({ sku, total }) => ({
+                          offers!.map(({ sku, total }) => ({
                             ...sku,
                             total,
                           })),
@@ -920,9 +1017,11 @@ export function PurchasePanel({
                     )}
                   </label>
                   <button disabled={busy || needsQuote}>
-                    {manual
-                      ? t("提交授权申请", "Submit license request")
-                      : t("创建订单", "Create order")}{" "}
+                    {extension
+                      ? t("提交续期订单", "Create renewal order")
+                      : manual
+                        ? t("提交授权申请", "Submit license request")
+                        : t("创建订单", "Create order")}{" "}
                     · {money(applied?.total ?? offer.total)}
                   </button>
                 </form>
@@ -939,6 +1038,7 @@ export function PurchasePanel({
               {ticket && order && (
                 <section>
                   <b>
+                    {order.renewal ? t("续期", "Renewal") : t("新开", "New")} ·{" "}
                     {edition(order.label)} · {money(order.total)}
                   </b>
                   <small>
@@ -1125,6 +1225,17 @@ export function PurchasePanel({
                       )}
                     </>
                   )}
+                  {order.vk && order.renewal && order.end && (
+                    <p>
+                      {t(
+                        "续期已签发，请安装新授权。到期日",
+                        "Renewal issued. Install the new license. Expires",
+                      )}{" "}
+                      {new Date(order.end * 1000).toLocaleDateString(
+                        en ? "en" : "zh-CN",
+                      )}
+                    </p>
+                  )}
                   {order.vk && (
                     <>
                       <a
@@ -1155,6 +1266,7 @@ export function PurchasePanel({
                         clearTicket();
                         save(undefined);
                         update(undefined);
+                        resetOffer();
                         retry.current.body = "";
                         pick(0);
                         setCode("");

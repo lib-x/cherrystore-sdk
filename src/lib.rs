@@ -181,6 +181,70 @@ impl<P: Product> Purchase<P> {
             &access,
         )
     }
+    /// Request a short-lived checkout permit for the installed device.
+    /// Only the application administrator may receive the returned claim token.
+    /// The device key and lease never pass through the browser.
+    pub async fn renewal(&self, path: &Path) -> Result<serde_json::Value> {
+        use vouchkit_core::{DeviceProver, random_bytes};
+        let lease = self.lease.as_deref().context("no installed lease")?;
+        let device = DeviceKey::load_file(path)?;
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        // A lapsed lease can identify its device but never grants application access.
+        use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+        let (kid, key) = P::PUBLIC_KEY.trim().split_once(':').context("key format")?;
+        let verifier = Verifier::new(
+            &[(
+                kid.parse()?,
+                STANDARD_NO_PAD
+                    .decode(key)?
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("key length"))?,
+            )],
+            None,
+        );
+        let signed = verifier.authenticate(&decode_token(lease)?)?;
+        let p = signed.payload();
+        ensure!(
+            p.product == P::NAME
+                && p.class == Class::Lease
+                && p.device_pub == Some(device.public())
+        );
+        let token = hex::encode(random_bytes::<32>()?);
+        let digest = hex::encode(Sha256::digest(token.as_bytes()));
+        let msg = format!(
+            "checkout-renew-v1/{}/{}/{at}/{digest}",
+            P::NAME,
+            hex::encode(p.entitlement_id)
+        );
+        let signature = hex::encode(
+            device
+                .sign(msg.as_bytes())
+                .map_err(|_| anyhow::anyhow!("device signature"))?,
+        );
+        let mut result: serde_json::Value = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(12))
+            .build()?
+            .post(format!("{}/extend", Self::endpoint(p.entitlement_id)?))
+            .json(&serde_json::json!({"lease":lease,"digest":digest,"signature":signature,"at":at}))
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)?
+            .json()
+            .await?;
+        ensure!(
+            result["permit"].is_string()
+                && result["domain"] == self.domain
+                && result["email"] == p.subject
+        );
+        result["token"] = token.into();
+        Ok(result)
+    }
+
     pub fn revoked_locally(&self) -> bool {
         self.lease.is_none()
     }
