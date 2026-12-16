@@ -9,3 +9,5 @@ The React component is distributed from tagged GitHub sources. Pass a fixed gate
 Apache-2.0
 
 Web v0.1.2 submits the payment form to `POST /api/checkout`. Configure the gateway as the HTTPS origin, without a path prefix.
+
+Web v0.1.3 uses the host-provided support email for manual license requests during outages. Only the localized product name and request subject are included in the mail link.

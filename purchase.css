@@ -74,3 +74,18 @@ details.cherry-buy {
 .purchase-terms p {
   margin-block: 10px;
 }
+.cherry-buy .cherry-contact {
+  display: grid;
+  gap: 4px;
+  margin-block: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.cherry-buy .cherry-contact a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  width: fit-content;
+}

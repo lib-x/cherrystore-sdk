@@ -39,19 +39,34 @@ export function PurchasePanel({
   email?: string;
   owner?: string;
 }) {
+  const [unavailable, setUnavailable] = useState(false);
   async function request<T>(path: string, data?: object): Promise<T> {
-    const r = await fetch(gateway + "/api" + path, {
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      redirect: "error",
-      signal: AbortSignal.timeout(30000),
-      ...(data && {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      }),
-    });
-    const v = await r.json();
+    let r: Response;
+    let v;
+    try {
+      r = await fetch(gateway + "/api" + path, {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        redirect: "error",
+        signal: AbortSignal.timeout(
+          path.startsWith("/products/") ? 8000 : 30000,
+        ),
+        ...(data && {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        }),
+      });
+      if (r.status >= 500 || [404, 408, 429].includes(r.status))
+        throw new Error("Store unavailable");
+      v = await r.json();
+      if (path.startsWith("/products/") && !Array.isArray(v?.items))
+        throw new Error("Invalid catalog");
+    } catch {
+      setUnavailable(true);
+      throw new TypeError("Store unavailable");
+    }
+    setUnavailable(false);
     if (path === "/quote" && !r.ok)
       throw new Error(
         "Invalid or expired discount code / 折扣码无效、过期或不适用",
@@ -66,6 +81,14 @@ export function PurchasePanel({
   }
 
   const t = (zh: string, us: string) => (en ? us : zh);
+  const contact = /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+$/.test(support)
+    ? "mailto:" +
+      support +
+      "?subject=" +
+      encodeURIComponent(
+        t(brand[0] + " 授权申请", brand[1] + " license request"),
+      )
+    : undefined;
   const edition = (name: string) =>
     en
       ? name
@@ -686,6 +709,25 @@ export function PurchasePanel({
             </>
           )}
           {error && <p role="alert">{error}</p>}
+          {contact && (unavailable || (!ticket && !catalog?.items.length)) && (
+            <div className="cherry-contact">
+              <span>
+                {t(
+                  "商城不可用时，可通过邮件申请授权。",
+                  "If the store is unavailable, request a license by email.",
+                )}
+              </span>
+              <a href={contact}>{support}</a>
+              {ticket && (
+                <span>
+                  {t(
+                    "如果已付款，请勿重复支付。",
+                    "If you already paid, do not pay again.",
+                  )}
+                </span>
+              )}
+            </div>
+          )}
         </>
       )}
     </details>
