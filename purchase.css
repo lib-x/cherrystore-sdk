@@ -1,0 +1,76 @@
+details.cherry-buy {
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 14px;
+  margin-block: 10px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.cherry-buy summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.cherry-buy :is(form, section, label) {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 6px 0;
+  padding: 0;
+}
+.cherry-buy :is(input, select, button) {
+  font: inherit;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 40px;
+  border-radius: 9px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  color: inherit;
+  background: transparent;
+}
+.cherry-buy option {
+  color: CanvasText;
+  background: Canvas;
+}
+.cherry-buy button {
+  cursor: pointer;
+  font-weight: 600;
+}
+.cherry-buy form button,
+.cherry-buy section button:first-of-type:not(:last-child) {
+  background: #176154;
+  color: white;
+}
+.cherry-buy small {
+  opacity: 0.82;
+}
+.cherry-buy strong {
+  display: block;
+  margin-top: 8px;
+}
+.cherry-buy label.agree {
+  display: flex;
+  align-items: flex-start;
+  font-size: 13px;
+  cursor: pointer;
+}
+.cherry-buy label.agree input[type="checkbox"] {
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+  padding: 0;
+  appearance: auto;
+}
+.purchase-terms {
+  margin-block: 12px;
+  font-size: 13px;
+}
+.purchase-terms p {
+  margin-block: 10px;
+}

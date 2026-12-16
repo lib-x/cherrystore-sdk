@@ -1,0 +1,692 @@
+import { useState, useEffect, useRef } from "react";
+import "./purchase.css";
+type Offer = {
+  sku: { id: string; label: string; days: number; tier: number };
+  total: number;
+};
+type Catalog = { mode: string; items: Offer[] };
+type Ticket = { id: string; token: string };
+type Order = {
+  state: string;
+  mode: string;
+  label: string;
+  total: number;
+  domain: string;
+  vk?: object;
+};
+const money = (n: number) => "¥" + (n / 100).toFixed(2);
+export function PurchasePanel({
+  gateway,
+  product,
+  en,
+  usage,
+  support,
+  brand,
+  install,
+  host = location.hostname,
+  email = "",
+  owner = "",
+}: {
+  gateway: string;
+  product: string;
+  en: boolean;
+  usage: string;
+  support: string;
+  brand: readonly [string, string];
+  install: (file: string) => Promise<void>;
+  host?: string;
+  email?: string;
+  owner?: string;
+}) {
+  async function request<T>(path: string, data?: object): Promise<T> {
+    const r = await fetch(gateway + "/api" + path, {
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
+      ...(data && {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      }),
+    });
+    const v = await r.json();
+    if (path === "/quote" && !r.ok)
+      throw new Error(
+        "Invalid or expired discount code / 折扣码无效、过期或不适用",
+      );
+    if (!r.ok)
+      throw Error(
+        path.startsWith("/transfer/") && en
+          ? "Transfer unavailable. Check the email, code, host and mail service."
+          : v.error || r.statusText,
+      );
+    return v;
+  }
+
+  const t = (zh: string, us: string) => (en ? us : zh);
+  const edition = (name: string) =>
+    en
+      ? name
+          .replace(brand[0], brand[1])
+          .replace("专业版", "Pro")
+          .replace("旗舰版", "Ultimate")
+      : name;
+  const key = "cherry:" + gateway + ":" + product + ":" + owner;
+  const [open, show] = useState(false),
+    [catalog, set] = useState<Catalog>(),
+    [index, pick] = useState(0);
+  const [ticket, save] = useState<Ticket | undefined>(
+    () => JSON.parse(sessionStorage.getItem(key) || "null") || undefined,
+  );
+  const [order, update] = useState<Order>(),
+    [error, report] = useState(""),
+    [busy, lock] = useState(false);
+  const retry = useRef({ body: "", token: "" });
+  const offer = catalog?.items[index];
+  const [code, setCode] = useState("");
+  const [quote, setQuote] = useState<{
+    sku: string;
+    code: string;
+    total: number;
+  }>();
+  const applied =
+    quote && quote.sku === offer?.sku.id && quote.code === code.trim()
+      ? quote
+      : undefined;
+  const needsQuote = !!code.trim() && !applied;
+
+  const states: Record<string, string> = {
+    pending: t("等待付款", "Awaiting payment"),
+    closing: t("取消中", "Closing"),
+    closed: t("已取消", "Closed"),
+    paid: t("已支付，签发中", "Issuing license"),
+    active: t("授权已签发", "License ready"),
+    expired: t("已过期", "Expired"),
+    refunding: t("退款中", "Refunding"),
+    revoked_refunding: t("已撤销，退款中", "Revoked, refunding"),
+    refunded: t("已退款", "Refunded"),
+    revoked: t("已撤销", "Revoked"),
+  };
+  const fail = (e: unknown) =>
+    report(
+      e instanceof TypeError || e instanceof SyntaxError
+        ? t(
+            "商城暂时无法连接，请稍后重试",
+            "Store unavailable. Try again later.",
+          )
+        : e instanceof Error && e.message.includes("Invalid or expired")
+          ? e.message
+          : en && e instanceof Error && e.message.startsWith("Transfer")
+            ? e.message
+            : en
+              ? "Unable to complete this request. Check the host, email and current offer."
+              : String(e),
+    );
+  async function run(fn: () => Promise<void>) {
+    lock(true);
+    report("");
+    try {
+      await fn();
+    } catch (e) {
+      fail(e);
+    } finally {
+      lock(false);
+    }
+  }
+  const [moving, move] = useState(false);
+  useEffect(() => {
+    if (!open || busy || moving) return;
+    let stop = false,
+      timer: number | undefined;
+    async function refresh() {
+      try {
+        if (!ticket) {
+          const c = await request<Catalog>("/products/" + product);
+          if (!stop) {
+            set(c);
+            report("");
+          }
+          return;
+        }
+        const o = await request<Order>(
+          "/orders/" + ticket.id + "/status",
+          ticket,
+        );
+        if (stop) return;
+        update(o);
+        report("");
+        if (
+          ![
+            "pending",
+            "closing",
+            "paid",
+            "refunding",
+            "revoked_refunding",
+          ].includes(o.state)
+        )
+          return;
+      } catch (e) {
+        if (!stop) fail(e);
+      }
+      if (!stop) timer = window.setTimeout(refresh, 5000);
+    }
+    void refresh();
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [open, ticket, busy, moving]);
+  type Grant = {
+    id: string;
+    grant: string;
+    domain: string;
+    label: string;
+    end: number;
+  };
+  const [recipient, sendTo] = useState("");
+  const [choices, choose] = useState<{
+    token: string;
+    items: Grant[];
+    mode: string;
+  }>();
+  const [moved, deliver] = useState<{ vk: object; mode: string }>();
+  const [selected, select] = useState(0);
+  const current = choices?.items[selected];
+  const masked = (v: string) =>
+    v === "*" ? "*" : v.slice(0, 1) + "•••" + v.slice(-2);
+  const file = JSON.stringify(order?.vk);
+  if (!/^https:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(gateway)) return null;
+  return (
+    <details
+      className="cherry-buy"
+      onToggle={(e) => show(e.currentTarget.open)}
+    >
+      <summary>{t("购买或迁移授权", "Buy or transfer a license")}</summary>
+      {open && (
+        <>
+          <details className="purchase-terms">
+            <summary>
+              {t(
+                "购买须知、免责声明与隐私条款",
+                "Terms, disclaimer and privacy",
+              )}
+            </summary>
+            <p>{usage} </p>
+            <p>
+              {t(
+                "新授权自支付确认起算，不自动续费，不叠加原期限。限一台实例，首次激活需联网。通常每天续签，离线仅可用至最近租约或购买期限到期，最长 7 天。",
+                "A new term starts on payment confirmation. No automatic renewal or stacking. One instance. Activation requires Internet. Daily renewal, offline use until lease or purchase expiry, up to seven days.",
+              )}
+            </p>
+            <p>
+              {t(
+                "未付款可取消。已付款请凭订单号联系售后申请退款，依法处理。确认退款或撤销后，联网实例停用授权，离线实例最迟在租约到期停用。法定权利不受影响。",
+                "Cancel before payment. For refund requests contact support with your order ID. Refunds and revocations end access when connected or at lease expiry. Statutory rights remain unaffected.",
+              )}
+            </p>
+            <p>
+              {t(
+                "打开购买面板时，CherryStore 接收产品编号和网络地址。下单保存邮箱、域名或 IP、版本、金额和交易记录。支付宝接收订单号、商品和金额，按其隐私政策处理付款。开启邮件投递时，邮件服务商处理邮箱和授权附件。",
+                "Opening this panel sends the product ID and network address to CherryStore. Orders store email, host or IP, edition, amount and transaction records. Alipay receives the order ID, product and amount under its privacy policy. If enabled, email providers process your address and license attachment.",
+              )}
+            </p>
+            <p>
+              {t(
+                "在线激活、续签和撤销检查向商城发送授权凭据、设备公钥或签名及版本。实例私钥留在本机。本标签页暂存领证凭据，请保管订单号和授权文件。",
+                "Online activation, renewal and revocation checks send license tokens, device public key or signature and version to the store. Device private keys stay local. This tab keeps a temporary claim token. Save your order ID and license file.",
+              )}
+            </p>
+            <p>
+              {t(
+                "订单和激活记录用于交付、售后和法定留存。查询、更正、删除、撤回同意或退款请联系 {contact}，法律要求保留的记录除外。",
+                "Order and activation records support delivery, service and legal retention. Contact {contact} for access, correction, deletion, consent withdrawal or refunds, subject to mandatory retention.",
+              ).replace("{contact}", support)}
+            </p>
+          </details>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              move(!moving);
+              report("");
+              sendTo("");
+              choose(undefined);
+              deliver(undefined);
+              select(0);
+            }}
+          >
+            {moving
+              ? t("返回购买", "Back to purchase")
+              : t("邮箱验证迁移授权", "Transfer by email")}
+          </button>
+          {moving ? (
+            <section>
+              <p>
+                {t(
+                  "仅适用于商城在线授权。验证码发送至购买邮箱。迁移将撤销旧授权，保留原到期日。旧设备离线时最多还可用 7 天。",
+                  "Online licenses only. A code goes to the purchase email. Transfer revokes the old license and preserves expiry. Offline devices may retain access for up to 7 days.",
+                )}
+              </p>
+              {moved ? (
+                <>
+                  <b>
+                    {t(
+                      "已迁移，请保存新授权",
+                      "Transferred. Save the new license.",
+                    )}
+                  </b>
+                  <a
+                    href={
+                      "data:application/octet-stream;charset=utf-8," +
+                      encodeURIComponent(JSON.stringify(moved.vk))
+                    }
+                    download="license.vk"
+                  >
+                    {t("下载授权文件", "Download license")}
+                  </a>
+                  {moved.mode === "production" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(() => install(JSON.stringify(moved.vk)))
+                      }
+                    >
+                      {t("安装授权", "Install license")}
+                    </button>
+                  )}
+                </>
+              ) : choices ? (
+                current ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const domain = String(
+                        new FormData(e.currentTarget).get("host"),
+                      ).trim();
+                      if (
+                        !confirm(
+                          t(
+                            "确认撤销旧授权并迁移至 ",
+                            "Revoke the previous license and transfer to ",
+                          ) +
+                            domain +
+                            "?",
+                        )
+                      )
+                        return;
+                      void run(async () => {
+                        const result = await request<{
+                          vk: object;
+                          mode: string;
+                        }>("/transfer/confirm", {
+                          token: choices.token,
+                          id: current.id,
+                          grant: current.grant,
+                          domain,
+                        });
+                        deliver(result);
+                        if (ticket?.id === current.id) {
+                          sessionStorage.removeItem(key);
+                          save(undefined);
+                          update(undefined);
+                        }
+                      });
+                    }}
+                  >
+                    <label>
+                      {t("选择授权", "Choose license")}
+                      <select
+                        value={selected}
+                        onChange={(e) => select(+e.target.value)}
+                      >
+                        {choices.items.map((o, i) => (
+                          <option key={o.id} value={i}>
+                            {edition(o.label)} · {masked(o.domain)} · …
+                            {o.id.slice(-6)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <small>
+                      {t("到期时间", "Expires")} ·{" "}
+                      {new Date(current.end * 1000).toLocaleDateString(
+                        en ? "en" : "zh-CN",
+                      )}
+                    </small>
+                    <label>
+                      {t(
+                        "新域名或 IPv4（不含端口）",
+                        "New domain or IPv4 without port",
+                      )}
+                      <input name="host" required defaultValue={host} />
+                    </label>
+                    <button disabled={busy}>
+                      {t("迁移并重新签发", "Transfer and reissue")}
+                    </button>
+                  </form>
+                ) : (
+                  <p>{t("没有可迁移的授权", "No eligible licenses")}</p>
+                )
+              ) : recipient ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const code = new FormData(e.currentTarget).get("otp");
+                    void run(async () =>
+                      choose(
+                        await request("/transfer/verify", {
+                          email: recipient,
+                          product,
+                          code,
+                        }),
+                      ),
+                    );
+                  }}
+                >
+                  <label>
+                    {t(
+                      "如有有效授权，请查收 8 位验证码，10 分钟内有效。",
+                      "If eligible, check your email for an 8-digit code valid for 10 minutes.",
+                    )}
+                    <input
+                      name="otp"
+                      autoComplete="one-time-code"
+                      inputMode="numeric"
+                      pattern="[0-9]{8}"
+                      required
+                    />
+                  </label>
+                  <button disabled={busy}>
+                    {t("验证邮箱", "Verify email")}
+                  </button>
+                  <button
+                    disabled={busy}
+                    type="button"
+                    onClick={() => sendTo("")}
+                  >
+                    {t("重新填写邮箱", "Change email")}
+                  </button>
+                </form>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const address = String(
+                      new FormData(e.currentTarget).get("email"),
+                    ).trim();
+                    void run(async () => {
+                      await request("/transfer/send", {
+                        email: address,
+                        product,
+                      });
+                      sendTo(address);
+                    });
+                  }}
+                >
+                  <label>
+                    {t("购买邮箱", "Purchase email")}
+                    <input
+                      name="email"
+                      type="email"
+                      required
+                      maxLength={64}
+                      defaultValue={email}
+                    />
+                  </label>
+                  <label className="agree">
+                    <input type="checkbox" required />
+                    {t(
+                      "我同意按上述隐私条款验证邮箱和迁移授权。",
+                      "I agree to email verification and transfer under the privacy terms above.",
+                    )}
+                  </label>
+                  <button disabled={busy}>
+                    {t("发送验证码", "Send code")}
+                  </button>
+                </form>
+              )}
+            </section>
+          ) : (
+            <>
+              {(order?.mode ?? catalog?.mode) === "sandbox" && (
+                <strong>
+                  {t(
+                    "支付宝沙箱 · 测试授权不能用于正式版",
+                    "Sandbox · Test licenses only",
+                  )}
+                </strong>
+              )}
+              {!ticket && offer && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (needsQuote || busy) return;
+                    const fields = new FormData(e.currentTarget);
+                    const data = {
+                      product,
+                      sku: offer.sku.id,
+                      total: applied?.total ?? offer.total,
+                      code: code.trim(),
+                      days: offer.sku.days,
+                      mode: catalog?.mode,
+                      consent: fields.get("consent"),
+                      domain: fields.get("domain"),
+                      email: fields.get("email"),
+                    };
+                    const body = JSON.stringify(data);
+                    void run(async () => {
+                      if (body !== retry.current.body)
+                        retry.current = {
+                          body,
+                          token: Array.from(
+                            crypto.getRandomValues(new Uint8Array(32)),
+                            (v) => v.toString(16).padStart(2, "0"),
+                          ).join(""),
+                        };
+                      const token = retry.current.token;
+                      const { id } = await request<{ id: string }>("/orders", {
+                        ...data,
+                        token,
+                      });
+                      const next = { id, token };
+                      save(next);
+                      sessionStorage.setItem(key, JSON.stringify(next));
+                    });
+                  }}
+                >
+                  <label>
+                    {t("授权版本", "Edition")}
+                    <select
+                      value={index}
+                      onChange={(e) => {
+                        pick(Number(e.target.value));
+                        setQuote(undefined);
+                      }}
+                    >
+                      {catalog?.items.map(({ sku, total }, i) => (
+                        <option key={sku.id} value={i}>
+                          {edition(sku.label)} · {sku.days}
+                          {t(" 天", " days")} · {money(total)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    {t("绑定地址（不含端口）", "Host without port")}
+                    <input name="domain" required defaultValue={host} />
+                  </label>
+                  <label>
+                    {t("收件邮箱", "Delivery email")}
+                    <input
+                      type="email"
+                      name="email"
+                      required
+                      maxLength={64}
+                      defaultValue={email}
+                    />
+                  </label>
+                  <small>
+                    {t(
+                      "限一台实例，首次激活和定期续签需要联网。付款后请返回此页领取。",
+                      "One instance. Activation and periodic renewal require Internet. Return here after payment.",
+                    )}
+                  </small>
+                  <label>
+                    {t("折扣码（可选）", "Discount code (optional)")}
+                    <input
+                      maxLength={32}
+                      value={code}
+                      onChange={(e) => {
+                        setCode(e.target.value);
+                        setQuote(undefined);
+                        report("");
+                      }}
+                      disabled={busy}
+                    />
+                  </label>
+                  {needsQuote && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          const sku = offer.sku.id;
+                          const { total } = await request<{ total: number }>(
+                            "/quote",
+                            { sku, code: code.trim() },
+                          );
+                          setQuote({ sku, total, code: code.trim() });
+                        })
+                      }
+                    >
+                      {t("核验折扣码", "Apply code")}
+                    </button>
+                  )}
+                  {applied && (
+                    <b role="status">
+                      {t("折扣码已生效，节省", "Code applied. Savings: ")}
+                      {money(offer.total - applied.total)}
+                    </b>
+                  )}
+                  <label className="agree">
+                    <input
+                      type="checkbox"
+                      required
+                      name="consent"
+                      value="2026-12-16"
+                    />
+                    {t(
+                      "我已阅读购买须知与免责声明，同意隐私条款及上述数据处理。",
+                      "I have read the terms and disclaimer and agree to the privacy terms and data processing above.",
+                    )}
+                  </label>
+                  <button disabled={busy || needsQuote}>
+                    {t("创建订单", "Create order")} ·{" "}
+                    {money(applied?.total ?? offer.total)}
+                  </button>
+                </form>
+              )}
+              {!ticket && catalog && !offer && (
+                <p>{t("暂无可购版本", "No offers available")}</p>
+              )}
+              {!error && !order && !catalog && (
+                <p>{t("加载中…", "Loading…")}</p>
+              )}
+              {ticket && order && (
+                <section>
+                  <b>
+                    {edition(order.label)} · {money(order.total)}
+                  </b>
+                  <small>
+                    {masked(order.domain)} · {ticket.id}
+                  </small>
+                  <span role="status">
+                    {states[order.state] || order.state}
+                  </span>
+                  {order.state === "pending" && (
+                    <>
+                      <form
+                        action={gateway + "/checkout"}
+                        method="post"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <input type="hidden" name="id" value={ticket.id} />
+                        <input
+                          type="hidden"
+                          name="token"
+                          value={ticket.token}
+                        />
+                        <button disabled={busy}>
+                          {t("支付宝付款", "Pay with Alipay")}
+                        </button>
+                      </form>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () =>
+                            update(
+                              await request<Order>(
+                                "/orders/" + ticket.id + "/cancel",
+                                ticket,
+                              ),
+                            ),
+                          )
+                        }
+                      >
+                        {t("取消订单", "Cancel order")}
+                      </button>
+                    </>
+                  )}
+                  {order.vk && (
+                    <>
+                      <a
+                        download={ticket.id + ".vk"}
+                        href={
+                          "data:application/octet-stream;charset=utf-8," +
+                          encodeURIComponent(file)
+                        }
+                      >
+                        {t("下载授权文件", "Download license")}
+                      </a>
+                      {order.mode === "production" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void run(() => install(file))}
+                        >
+                          {t("安装授权", "Install license")}
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {!["pending", "closing", "paid"].includes(order.state) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        sessionStorage.removeItem(key);
+                        save(undefined);
+                        update(undefined);
+                        retry.current.body = "";
+                        pick(0);
+                        setCode("");
+                        setQuote(undefined);
+                      }}
+                    >
+                      {t("返回选购", "Back to offers")}
+                    </button>
+                  )}
+                </section>
+              )}
+            </>
+          )}
+          {error && <p role="alert">{error}</p>}
+        </>
+      )}
+    </details>
+  );
+}

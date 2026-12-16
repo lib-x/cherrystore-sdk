@@ -1,0 +1,9 @@
+# CherryStore SDK
+
+A Rust client and React purchase panel for a self-hosted licensing gateway. No merchant keys, vendor URLs, customer records or default trust roots are bundled.
+
+Implement `Product` with the application's canonical HTTPS origin (no trailing slash), ID, protocol name, Ed25519 verification key and version. Parse a v2 document with `Purchase::<App>::parse`. Check the signed host against the local configuration before activation. Only `verify` on a valid device lease grants access. Persist the updated document atomically, protect the local device key, and check for concurrent replacements before writing. A successful `watch` returning true requires persisting the change, including revocation. Never discard the last verified lease on a transport error. The host is responsible for trusted time, retry scheduling and local authorization.
+
+The React component is distributed from tagged GitHub sources. Pass a fixed gateway, product ID, localized usage terms, support contact and installation callback. Never use an untrusted gateway from a URL parameter. Order receipts, license tokens, email addresses, host names and device credentials must not be logged. Redaction in the interface does not conceal the destination of a network request.
+
+Apache-2.0

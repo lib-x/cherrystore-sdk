@@ -1,0 +1,13 @@
+{
+  "name": "@lib-x/cherrystore-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./Purchase.tsx",
+    "./purchase.css": "./purchase.css"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  }
+}

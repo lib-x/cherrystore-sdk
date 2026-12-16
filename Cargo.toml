@@ -1,0 +1,20 @@
+[package]
+name = "cherrystore-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Device-bound VouchKit license verification, activation, renewal and revocation for CherryStore"
+license = "Apache-2.0"
+repository = "https://github.com/lib-x/cherrystore-sdk"
+include = ["src/lib.rs", "Cargo.toml", "LICENSE", "README.md"]
+
+[dependencies]
+anyhow = "1"
+hex = "0.4"
+base64 = "0.22"
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+sha2 = "0.10"
+reqwest = {version="0.12", default-features=false, features=["json","rustls-tls"]}
+vouchkit-client = "=0.1.0"
+vouchkit-core = "=0.1.0"
