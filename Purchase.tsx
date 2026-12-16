@@ -5,9 +5,12 @@ type Offer = {
   sku: { id: string; label: string; days: number; tier: number };
   total: number;
 };
-type Catalog = { mode: string; items: Offer[] };
+type Catalog = { channels?: string[]; mode: string; items: Offer[] };
 type Ticket = { id: string; token: string };
 type Order = {
+  qrVersion?: string;
+  channel?: string;
+  deadline?: number;
   state: string;
   mode: string;
   label: string;
@@ -63,6 +66,7 @@ export function PurchasePanel({
       if (path.startsWith("/products/") && !Array.isArray(v?.items))
         throw new Error("Invalid catalog");
     } catch {
+      showQr(undefined);
       setUnavailable(true);
       throw new TypeError("Store unavailable");
     }
@@ -101,13 +105,56 @@ export function PurchasePanel({
     [catalog, set] = useState<Catalog>(),
     [index, pick] = useState(0);
   const [ticket, save] = useState<Ticket | undefined>(
-    () => JSON.parse(sessionStorage.getItem(key) || "null") || undefined,
+    () =>
+      JSON.parse(
+        sessionStorage.getItem(key) || localStorage.getItem(key) || "null",
+      ) || undefined,
   );
   const [order, update] = useState<Order>(),
     [error, report] = useState(""),
     [busy, lock] = useState(false);
   const retry = useRef({ body: "", token: "" });
   const offer = catalog?.items[index];
+  const names: Record<string, string> = {
+    alipay: t("支付宝自动收款", "Alipay checkout"),
+    wechat: t("微信扫码 · 人工确认", "WeChat Pay · manual review"),
+    alipay_qr: t("支付宝扫码 · 人工确认", "Alipay QR · manual review"),
+    email: t("邮件协商付款", "Arrange payment by email"),
+  };
+  const channels = (catalog?.channels ?? ["alipay"]).filter(
+    (c) =>
+      c === "alipay" ||
+      (Boolean(contact) && ["wechat", "alipay_qr", "email"].includes(c)),
+  );
+  const [choice, chooseChannel] = useState("");
+  const channel = channels.includes(choice) ? choice : channels[0];
+  const manual = channel !== "alipay";
+  const [qr, showQr] = useState<{
+    id: string;
+    version?: string;
+    image: string | null;
+  }>();
+  const manualOrder = order?.channel && order.channel !== "alipay";
+  const afterPay = t(
+    "付款后请邮件联系 {contact}，附上申请编号。核实到账后人工发放授权，请勿重复付款。",
+    "After payment, email {contact} with your request ID. Your license will be issued manually after payment is verified. Do not pay twice.",
+  ).replace("{contact}", support);
+  const emailRequest =
+    ticket && contact
+      ? contact +
+        "%20" +
+        encodeURIComponent(ticket.id) +
+        "&body=" +
+        encodeURIComponent(
+          t("授权申请编号：", "License request ID: ") + ticket.id,
+        )
+      : undefined;
+  function clearTicket() {
+    sessionStorage.removeItem(key);
+    if (localStorage.getItem(key) === JSON.stringify(ticket))
+      localStorage.removeItem(key);
+    showQr(undefined);
+  }
   const [code, setCode] = useState("");
   const [quote, setQuote] = useState<{
     sku: string;
@@ -178,6 +225,7 @@ export function PurchasePanel({
           ticket,
         );
         if (stop) return;
+        if (!o.qrVersion) showQr(undefined);
         update(o);
         report("");
         if (
@@ -257,8 +305,8 @@ export function PurchasePanel({
             </p>
             <p>
               {t(
-                "在线激活、续签和撤销检查向商城发送授权凭据、设备公钥或签名及版本。实例私钥留在本机。本标签页暂存领证凭据，请保管订单号和授权文件。",
-                "Online activation, renewal and revocation checks send license tokens, device public key or signature and version to the store. Device private keys stay local. This tab keeps a temporary claim token. Save your order ID and license file.",
+                "在线激活、续签和撤销检查向商城发送授权凭据、设备公钥或签名及版本。实例私钥留在本机。自动支付的领取凭据暂存于本标签页。人工申请可选择在本浏览器保留领取凭据，返回选购时移除。请妥善保管申请编号和授权文件。",
+                "Online activation, renewal and revocation checks send license tokens, device public key or signature and version to the store. Device private keys stay local. Automatic checkout uses a temporary tab token. For manual requests you can keep a claim token in this browser until returning to offers. Keep your request ID and license file safe.",
               )}
             </p>
             <p>
@@ -352,7 +400,7 @@ export function PurchasePanel({
                         });
                         deliver(result);
                         if (ticket?.id === current.id) {
-                          sessionStorage.removeItem(key);
+                          clearTicket();
                           save(undefined);
                           update(undefined);
                         }
@@ -477,18 +525,21 @@ export function PurchasePanel({
               {(order?.mode ?? catalog?.mode) === "sandbox" && (
                 <strong>
                   {t(
-                    "支付宝沙箱 · 测试授权不能用于正式版",
+                    "沙箱测试 · 测试授权不能用于正式版",
                     "Sandbox · Test licenses only",
                   )}
                 </strong>
               )}
-              {!ticket && offer && (
+              {!ticket && offer && channels.length > 0 && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (needsQuote || busy) return;
                     const fields = new FormData(e.currentTarget);
+                    const remember = manual && fields.has("remember");
                     const data = {
+                      channel,
+                      manual_consent: manual && fields.has("manualConsent"),
                       product,
                       sku: offer.sku.id,
                       total: applied?.total ?? offer.total,
@@ -517,6 +568,8 @@ export function PurchasePanel({
                       const next = { id, token };
                       save(next);
                       sessionStorage.setItem(key, JSON.stringify(next));
+                      if (remember)
+                        localStorage.setItem(key, JSON.stringify(next));
                     });
                   }}
                 >
@@ -594,6 +647,43 @@ export function PurchasePanel({
                       {money(offer.total - applied.total)}
                     </b>
                   )}
+                  <label>
+                    {t("付款方式", "Payment method")}
+                    <select
+                      name="channel"
+                      value={channel}
+                      onChange={(e) => chooseChannel(e.target.value)}
+                    >
+                      {channels.map((c) => (
+                        <option key={c} value={c}>
+                          {names[c]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {manual && (
+                    <div className="cherry-contact">
+                      {channel === "email" && (
+                        <span>
+                          {t(
+                            "提交后先发邮件约定付款方式。",
+                            "Email us after submitting to arrange payment.",
+                          )}
+                        </span>
+                      )}
+                      <label className="agree">
+                        <input name="manualConsent" type="checkbox" required />
+                        {afterPay}
+                      </label>
+                      <label className="agree">
+                        <input name="remember" type="checkbox" />
+                        {t(
+                          "在此浏览器保留领取凭据，方便稍后领取。请勿在共用设备勾选。",
+                          "Keep the claim token in this browser for later pickup. Avoid shared devices.",
+                        )}
+                      </label>
+                    </div>
+                  )}
                   <label className="agree">
                     <input
                       type="checkbox"
@@ -607,10 +697,15 @@ export function PurchasePanel({
                     )}
                   </label>
                   <button disabled={busy || needsQuote}>
-                    {t("创建订单", "Create order")} ·{" "}
-                    {money(applied?.total ?? offer.total)}
+                    {manual
+                      ? t("提交授权申请", "Submit license request")
+                      : t("创建订单", "Create order")}{" "}
+                    · {money(applied?.total ?? offer.total)}
                   </button>
                 </form>
+              )}
+              {!ticket && offer && channels.length === 0 && (
+                <p>{t("暂未开放收款", "Checkout is not available yet")}</p>
               )}
               {!ticket && catalog && !offer && (
                 <p>{t("暂无可购版本", "No offers available")}</p>
@@ -624,33 +719,147 @@ export function PurchasePanel({
                     {edition(order.label)} · {money(order.total)}
                   </b>
                   <small>
-                    {masked(order.domain)} · {ticket.id}
+                    {masked(order.domain)} ·{" "}
+                    {manualOrder ? t("申请编号 ", "Request ID ") : ""}
+                    {ticket.id}
                   </small>
                   <span role="status">
-                    {states[order.state] || order.state}
+                    {manualOrder && order.state === "pending"
+                      ? t("等待人工确认", "Awaiting manual confirmation")
+                      : states[order.state] || order.state}
                   </span>
                   {order.state === "pending" && (
                     <>
-                      <form
-                        action={gateway + "/api/checkout"}
-                        method="post"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <input type="hidden" name="id" value={ticket.id} />
-                        <input
-                          type="hidden"
-                          name="token"
-                          value={ticket.token}
-                        />
-                        <button disabled={busy}>
-                          {t("支付宝付款", "Pay with Alipay")}
-                        </button>
-                      </form>
+                      {manualOrder ? (
+                        <div className="cherry-contact">
+                          <strong>{names[order.channel!]}</strong>
+                          {order.deadline && (
+                            <span>
+                              {t(
+                                "请在此时间前完成核款",
+                                "Confirmation deadline",
+                              )}{" "}
+                              ·{" "}
+                              {new Date(order.deadline * 1000).toLocaleString()}
+                            </span>
+                          )}
+                          {order.mode === "sandbox" ? (
+                            <span>
+                              {t(
+                                "沙箱申请，请勿实际付款。",
+                                "Sandbox request. Do not send money.",
+                              )}
+                            </span>
+                          ) : order.channel === "email" ? (
+                            <span>
+                              {t(
+                                "先发邮件约定付款方式。",
+                                "Email us to arrange payment.",
+                              )}
+                            </span>
+                          ) : !order.qrVersion ? (
+                            <span>
+                              {t(
+                                "收款码已停用，请先邮件联系。",
+                                "QR code unavailable. Contact us first.",
+                              )}
+                            </span>
+                          ) : qr?.id === ticket.id &&
+                            qr.version === order.qrVersion ? (
+                            qr.image ? (
+                              <>
+                                <img
+                                  src={qr.image}
+                                  alt={names[order.channel!]}
+                                />
+                                <span>
+                                  {t(
+                                    "请核对收款人和金额，备注申请编号。",
+                                    "Check the payee and amount. Include your request ID in the payment note.",
+                                  )}
+                                </span>
+                              </>
+                            ) : (
+                              <span>
+                                {t(
+                                  "收款码已停用，请先邮件联系。",
+                                  "QR code unavailable. Contact us first.",
+                                )}
+                              </span>
+                            )
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void run(async () => {
+                                  const res = await request<{
+                                    version?: string;
+                                    image: string | null;
+                                  }>("/orders/" + ticket.id + "/qr", ticket);
+                                  showQr({
+                                    id: ticket.id,
+                                    version: res.version,
+                                    image: res.image,
+                                  });
+                                })
+                              }
+                            >
+                              {t("查看收款码", "Show payment QR")} ·{" "}
+                              {money(order.total)}
+                            </button>
+                          )}
+                          {order.mode !== "sandbox" && <span>{afterPay}</span>}
+                          <a href={emailRequest}>
+                            {order.channel === "email" ||
+                            order.mode === "sandbox" ||
+                            !order.qrVersion ||
+                            qr?.image === null
+                              ? t("发邮件联系商家", "Email the seller")
+                              : t(
+                                  "我已付款，发邮件申请授权",
+                                  "I've paid · email my license request",
+                                )}
+                          </a>
+                          <small>
+                            {t(
+                              "邮件草稿只含产品名和申请编号。请用申请邮箱发送，注明付款时间和交易流水号。已付款请勿取消申请。",
+                              "The draft includes only the product and request ID. Send from your application email and add the payment time and transaction reference. Do not cancel after paying.",
+                            )}
+                          </small>
+                        </div>
+                      ) : (
+                        <form
+                          action={gateway + "/api/checkout"}
+                          method="post"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <input type="hidden" name="id" value={ticket.id} />
+                          <input
+                            type="hidden"
+                            name="token"
+                            value={ticket.token}
+                          />
+                          <button disabled={busy}>
+                            {t("支付宝付款", "Pay with Alipay")}
+                          </button>
+                        </form>
+                      )}
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() =>
+                        onClick={() => {
+                          if (
+                            manualOrder &&
+                            !window.confirm(
+                              t(
+                                "仅在尚未付款时取消，确认取消申请？",
+                                "Cancel only if you have not paid. Cancel this request?",
+                              ),
+                            )
+                          )
+                            return;
                           void run(async () =>
                             update(
                               await request<Order>(
@@ -658,10 +867,12 @@ export function PurchasePanel({
                                 ticket,
                               ),
                             ),
-                          )
-                        }
+                          );
+                        }}
                       >
-                        {t("取消订单", "Cancel order")}
+                        {manualOrder
+                          ? t("未付款，取消申请", "Cancel unpaid request")
+                          : t("取消订单", "Cancel order")}
                       </button>
                     </>
                   )}
@@ -692,7 +903,7 @@ export function PurchasePanel({
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        sessionStorage.removeItem(key);
+                        clearTicket();
                         save(undefined);
                         update(undefined);
                         retry.current.body = "";
@@ -709,25 +920,27 @@ export function PurchasePanel({
             </>
           )}
           {error && <p role="alert">{error}</p>}
-          {contact && (unavailable || (!ticket && !catalog?.items.length)) && (
-            <div className="cherry-contact">
-              <span>
-                {t(
-                  "商城不可用时，可通过邮件申请授权。",
-                  "If the store is unavailable, request a license by email.",
-                )}
-              </span>
-              <a href={contact}>{support}</a>
-              {ticket && (
+          {contact &&
+            (unavailable ||
+              (!ticket && (!catalog?.items.length || !channels.length))) && (
+              <div className="cherry-contact">
                 <span>
                   {t(
-                    "如果已付款，请勿重复支付。",
-                    "If you already paid, do not pay again.",
+                    "商城不可用时，可通过邮件申请授权。",
+                    "If the store is unavailable, request a license by email.",
                   )}
                 </span>
-              )}
-            </div>
-          )}
+                <a href={contact}>{support}</a>
+                {ticket && (
+                  <span>
+                    {t(
+                      "如果已付款，请勿重复支付。",
+                      "If you already paid, do not pay again.",
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
         </>
       )}
     </details>

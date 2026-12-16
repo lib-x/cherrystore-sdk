@@ -89,3 +89,16 @@ details.cherry-buy {
   overflow-wrap: anywhere;
   width: fit-content;
 }
+.cherry-buy .cherry-contact img {
+  width: min(100%, 300px);
+  height: auto;
+  margin: 8px auto;
+  background: white;
+}
+.cherry-buy :is(.cherry-contact, small) {
+  overflow-wrap: anywhere;
+}
+.cherry-buy .cherry-contact a {
+  max-width: 100%;
+  padding-block: 8px;
+}
