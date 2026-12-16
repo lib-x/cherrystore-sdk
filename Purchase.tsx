@@ -5,7 +5,12 @@ type Offer = {
   sku: { id: string; label: string; days: number; tier: number };
   total: number;
 };
-type Catalog = { channels?: string[]; mode: string; items: Offer[] };
+type Catalog = {
+  channelModes?: Record<string, string>;
+  channels?: string[];
+  mode: string;
+  items: Offer[];
+};
 type Ticket = { id: string; token: string };
 type PriceRow = { id: string; label: string; days: number; total: number };
 type Order = {
@@ -23,7 +28,45 @@ type Order = {
   vk?: object;
 };
 const money = (n: number) => "¥" + (n / 100).toFixed(2);
+export type ConfirmationProps = {
+  title: string;
+  message: string;
+  back: string;
+  accept: () => void;
+  dismiss: () => void;
+};
+function InlineConfirmation({
+  title,
+  message,
+  back,
+  accept,
+  dismiss,
+}: ConfirmationProps) {
+  return (
+    <div
+      role="group"
+      aria-label={title}
+      className="cherry-confirm"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          dismiss();
+        }
+      }}
+    >
+      <p>{message}</p>
+      <button type="button" autoFocus onClick={dismiss}>
+        {back}
+      </button>
+      <button type="button" onClick={accept}>
+        {title}
+      </button>
+    </div>
+  );
+}
 export function PurchasePanel({
+  Confirmation = InlineConfirmation,
   gateway,
   product,
   en,
@@ -35,6 +78,7 @@ export function PurchasePanel({
   email = "",
   owner = "",
 }: {
+  Confirmation?: React.ComponentType<ConfirmationProps>;
   gateway: string;
   product: string;
   en: boolean;
@@ -125,14 +169,45 @@ export function PurchasePanel({
     alipay_qr: t("支付宝扫码 · 人工确认", "Alipay QR · manual review"),
     email: t("邮件协商付款", "Arrange payment by email"),
   };
-  const channels = (catalog?.channels ?? ["alipay"]).filter(
+  const modeOf = (id: string) => catalog?.channelModes?.[id] ?? catalog?.mode;
+  const channels = (
+    catalog?.channelModes
+      ? Object.keys(catalog.channelModes)
+          .filter((c) => ["sandbox", "production"].includes(modeOf(c) ?? ""))
+          .sort(
+            (a, b) =>
+              Number(modeOf(a) === "sandbox") - Number(modeOf(b) === "sandbox"),
+          )
+      : (catalog?.channels ?? ["alipay"])
+  ).filter(
     (c) =>
       c === "alipay" ||
       (Boolean(contact) && ["wechat", "alipay_qr", "email"].includes(c)),
   );
   const [choice, chooseChannel] = useState("");
   const channel = channels.includes(choice) ? choice : channels[0];
+  const mode = modeOf(channel);
   const manual = channel !== "alipay";
+  const [prompt, ask] = useState<{
+    title: string;
+    message: string;
+    perform: () => Promise<void>;
+  }>();
+  function confirmation() {
+    if (!prompt) return null;
+    return (
+      <Confirmation
+        title={prompt.title}
+        message={prompt.message}
+        back={t("返回", "Go back")}
+        dismiss={() => ask(undefined)}
+        accept={() => {
+          ask(undefined);
+          void run(prompt.perform);
+        }}
+      />
+    );
+  }
   const [qr, showQr] = useState<{
     id: string;
     version?: string;
@@ -323,6 +398,9 @@ export function PurchasePanel({
   const [moved, deliver] = useState<{ vk: object; mode: string }>();
   const [selected, select] = useState(0);
   const current = choices?.items[selected];
+  useEffect(() => {
+    ask(undefined);
+  }, [open, moving, ticket?.id, order?.state, current?.grant]);
   const masked = (v: string) =>
     v === "*" ? "*" : v.slice(0, 1) + "•••" + v.slice(-2);
   const file = JSON.stringify(order?.vk);
@@ -435,39 +513,40 @@ export function PurchasePanel({
                       const domain = String(
                         new FormData(e.currentTarget).get("host"),
                       ).trim();
-                      if (
-                        !confirm(
+                      if (prompt || busy) return;
+                      ask({
+                        title: t("确认迁移", "Confirm transfer"),
+                        message:
                           t(
-                            "确认撤销旧授权并迁移至 ",
+                            "将撤销旧授权并迁移到 ",
                             "Revoke the previous license and transfer to ",
                           ) +
-                            domain +
-                            "?",
-                        )
-                      )
-                        return;
-                      void run(async () => {
-                        const result = await request<{
-                          vk: object;
-                          mode: string;
-                        }>("/transfer/confirm", {
-                          token: choices.token,
-                          id: current.id,
-                          grant: current.grant,
-                          domain,
-                        });
-                        deliver(result);
-                        if (ticket?.id === current.id) {
-                          clearTicket();
-                          save(undefined);
-                          update(undefined);
-                        }
+                          domain +
+                          "?",
+                        perform: async () => {
+                          const result = await request<{
+                            vk: object;
+                            mode: string;
+                          }>("/transfer/confirm", {
+                            token: choices.token,
+                            id: current.id,
+                            grant: current.grant,
+                            domain,
+                          });
+                          deliver(result);
+                          if (ticket?.id === current.id) {
+                            clearTicket();
+                            save(undefined);
+                            update(undefined);
+                          }
+                        },
                       });
                     }}
                   >
                     <label>
                       {t("选择授权", "Choose license")}
                       <select
+                        disabled={!!prompt}
                         value={selected}
                         onChange={(e) => select(+e.target.value)}
                       >
@@ -490,11 +569,20 @@ export function PurchasePanel({
                         "新域名或 IPv4（不含端口）",
                         "New domain or IPv4 without port",
                       )}
-                      <input name="host" required defaultValue={host} />
+                      <input
+                        name="host"
+                        readOnly={!!prompt}
+                        required
+                        defaultValue={host}
+                      />
                     </label>
-                    <button disabled={busy}>
-                      {t("迁移并重新签发", "Transfer and reissue")}
-                    </button>
+                    {prompt ? (
+                      confirmation()
+                    ) : (
+                      <button disabled={busy}>
+                        {t("迁移并重新签发", "Transfer and reissue")}
+                      </button>
+                    )}
                   </form>
                 ) : (
                   <p>{t("没有可迁移的授权", "No eligible licenses")}</p>
@@ -580,7 +668,7 @@ export function PurchasePanel({
             </section>
           ) : (
             <>
-              {(order?.mode ?? catalog?.mode) === "sandbox" && (
+              {(order?.mode ?? (channel ? mode : undefined)) === "sandbox" && (
                 <strong>
                   {t(
                     "沙箱测试 · 测试授权不能用于正式版",
@@ -603,7 +691,7 @@ export function PurchasePanel({
                       total: applied?.total ?? offer.total,
                       code: code.trim(),
                       days: offer.sku.days,
-                      mode: catalog?.mode,
+                      mode,
                       consent: fields.get("consent"),
                       domain: fields.get("domain"),
                       email: fields.get("email"),
@@ -715,13 +803,16 @@ export function PurchasePanel({
                       {channels.map((c) => (
                         <option key={c} value={c}>
                           {names[c]}
+                          {modeOf(c) === "sandbox"
+                            ? t("（沙箱测试）", " (sandbox)")
+                            : ""}
                         </option>
                       ))}
                     </select>
                   </label>
                   {manual && (
-                    <div className="cherry-contact">
-                      {channel === "email" && (
+                    <div className="cherry-contact" key={channel + mode}>
+                      {mode === "production" && channel === "email" && (
                         <span>
                           {t(
                             "提交后先发邮件约定付款方式。",
@@ -737,12 +828,17 @@ export function PurchasePanel({
                           })),
                           offer.sku.id,
                           applied?.total ?? offer.total,
-                          catalog?.mode === "sandbox",
+                          mode === "sandbox",
                           true,
                         )}
                       <label className="agree">
                         <input name="manualConsent" type="checkbox" required />
-                        {afterPay}
+                        {mode === "sandbox"
+                          ? t(
+                              "我知道这是测试申请，不会实际付款，也不会取得正式授权。",
+                              "This test request needs no payment and cannot issue a production license.",
+                            )
+                          : afterPay}
                       </label>
                       <label className="agree">
                         <input name="remember" type="checkbox" />
@@ -757,6 +853,7 @@ export function PurchasePanel({
                     <input
                       type="checkbox"
                       required
+                      key={channel + mode}
                       name="consent"
                       value="2026-12-16"
                     />
@@ -815,8 +912,8 @@ export function PurchasePanel({
                           {order.mode === "sandbox" ? (
                             <span>
                               {t(
-                                "沙箱申请，请勿实际付款。",
-                                "Sandbox request. Do not send money.",
+                                "沙箱申请不显示真实收款码，请勿付款。",
+                                "Sandbox requests hide real payment codes. Do not pay.",
                               )}
                             </span>
                           ) : order.channel === "email" ? (
@@ -892,23 +989,26 @@ export function PurchasePanel({
                             order.mode === "sandbox",
                           )}
                           {order.mode !== "sandbox" && <span>{afterPay}</span>}
-                          <a href={emailRequest}>
-                            {order.channel === "email" ||
-                            order.mode === "sandbox" ||
-                            !order.qrVersion ||
-                            qr?.image === null
-                              ? t("发邮件联系商家", "Email the seller")
-                              : t(
-                                  "我已付款，发邮件申请授权",
-                                  "I've paid · email my license request",
+                          {order.mode === "production" && (
+                            <>
+                              <a href={emailRequest}>
+                                {order.channel === "email" ||
+                                !order.qrVersion ||
+                                qr?.image === null
+                                  ? t("发邮件联系商家", "Email the seller")
+                                  : t(
+                                      "我已付款，发邮件申请授权",
+                                      "I've paid · email my license request",
+                                    )}
+                              </a>
+                              <small>
+                                {t(
+                                  "邮件草稿只含产品名和申请编号。请用申请邮箱发送，注明付款时间和交易流水号。已付款请勿取消申请。",
+                                  "The draft includes only the product and request ID. Send from your application email and add the payment time and transaction reference. Do not cancel after paying.",
                                 )}
-                          </a>
-                          <small>
-                            {t(
-                              "邮件草稿只含产品名和申请编号。请用申请邮箱发送，注明付款时间和交易流水号。已付款请勿取消申请。",
-                              "The draft includes only the product and request ID. Send from your application email and add the payment time and transaction reference. Do not cancel after paying.",
-                            )}
-                          </small>
+                              </small>
+                            </>
+                          )}
                         </div>
                       ) : (
                         <form
@@ -928,34 +1028,44 @@ export function PurchasePanel({
                           </button>
                         </form>
                       )}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          if (
-                            manualOrder &&
-                            !window.confirm(
-                              t(
-                                "仅在尚未付款时取消，确认取消申请？",
-                                "Cancel only if you have not paid. Cancel this request?",
-                              ),
-                            )
-                          )
-                            return;
-                          void run(async () =>
-                            update(
-                              await request<Order>(
-                                "/orders/" + ticket.id + "/cancel",
-                                ticket,
-                              ),
-                            ),
-                          );
-                        }}
-                      >
-                        {manualOrder
-                          ? t("未付款，取消申请", "Cancel unpaid request")
-                          : t("取消订单", "Cancel order")}
-                      </button>
+                      {prompt ? (
+                        confirmation()
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            ask({
+                              title: manualOrder
+                                ? t("确认取消申请", "Cancel request")
+                                : t("确认取消订单", "Cancel order"),
+                              message:
+                                order.mode === "sandbox"
+                                  ? t(
+                                      "取消这笔沙箱测试后，可以重新选择付款方式。",
+                                      "Cancel this test to choose another payment method.",
+                                    )
+                                  : t(
+                                      "仅在未付款时取消。已付款请返回并联系商家核对。",
+                                      "Cancel only if unpaid. If you have paid, go back and contact the seller.",
+                                    ),
+                              perform: async () =>
+                                update(
+                                  await request<Order>(
+                                    "/orders/" + ticket.id + "/cancel",
+                                    ticket,
+                                  ),
+                                ),
+                            })
+                          }
+                        >
+                          {order.mode === "sandbox"
+                            ? t("取消测试", "Cancel test")
+                            : manualOrder
+                              ? t("未付款，取消申请", "Cancel unpaid request")
+                              : t("取消订单", "Cancel order")}
+                        </button>
+                      )}
                     </>
                   )}
                   {order.vk && (

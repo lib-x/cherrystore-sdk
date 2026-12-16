@@ -15,3 +15,5 @@ Web v0.1.3 uses the host-provided support email for manual license requests duri
 Web v0.2.0 reads the catalog's optional payment channels. In addition to automatic checkout, it supports email requests and manually reconciled WeChat Pay or Alipay QR transfers. The buyer must contact the seller after payment. The mail draft contains the product and public request ID. It never includes the private claim token. Manual requests can optionally persist their claim token in this browser until the user returns to offers. Shared devices should leave that option unchecked. Hosts supply the support address and gateway.
 
 Web v0.2.1 displays the quoted prices and license durations of available editions, coupon savings and the exact amount to transfer. Submitted requests use the server price snapshot.
+
+Web v0.2.2 reads optional channelModes from the catalog. It prefers production choices, labels sandbox choices and submits the chosen mode. Older gateways use the catalog mode. Hosts may supply a Confirmation component for cancellation and license transfer. The default is an inline React confirmation.

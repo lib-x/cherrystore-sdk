@@ -125,3 +125,13 @@ details.cherry-buy {
   color: white;
   background: #176154;
 }
+.cherry-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+}
+.cherry-buy .cherry-confirm button:last-child {
+  color: #b42335;
+}
