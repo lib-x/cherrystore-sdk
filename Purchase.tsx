@@ -318,10 +318,12 @@ export function PurchasePanel({
       localStorage.removeItem(key);
     showQr(undefined);
   }
+  const [sentTo, setSentTo] = useState("");
   const [code, setCode] = useState("");
   const [quote, setQuote] = useState<{
     sku: string;
     code: string;
+    verify_email?: boolean;
     total: number;
   }>();
   const applied =
@@ -853,6 +855,9 @@ export function PurchasePanel({
                       const { id } = await request<{ id: string }>("/orders", {
                         ...data,
                         token,
+                        email_code: applied?.verify_email
+                          ? fields.get("email_code")
+                          : undefined,
                       });
                       const next = { id, token };
                       save(next);
@@ -930,11 +935,21 @@ export function PurchasePanel({
                       onClick={() =>
                         void run(async () => {
                           const sku = offer.sku.id;
-                          const { total } = await request<{ total: number }>(
-                            "/quote",
-                            { sku, code: code.trim(), renewal: !!extension },
-                          );
-                          setQuote({ sku, total, code: code.trim() });
+                          const { total, verify_email } = await request<{
+                            total: number;
+                            verify_email?: boolean;
+                          }>("/quote", {
+                            sku,
+                            code: code.trim(),
+                            renewal: !!extension,
+                          });
+                          setSentTo("");
+                          setQuote({
+                            sku,
+                            total,
+                            verify_email,
+                            code: code.trim(),
+                          });
                         })
                       }
                     >
@@ -946,6 +961,58 @@ export function PurchasePanel({
                       {t("折扣码已生效，节省", "Code applied. Savings: ")}
                       {money(offer.total - applied.total)}
                     </b>
+                  )}
+                  {applied?.verify_email && (
+                    <fieldset key={applied.sku + applied.code}>
+                      <legend>
+                        {t("验证收件邮箱", "Verify delivery email")}
+                      </legend>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={(e) => {
+                          const address =
+                            e.currentTarget.form?.elements.namedItem("email");
+                          if (
+                            !(address instanceof HTMLInputElement) ||
+                            !address.reportValidity()
+                          )
+                            return;
+                          const email = address.value.trim();
+                          void run(async () => {
+                            await request("/coupon/email", {
+                              email,
+                              code: applied.code,
+                              sku: applied.sku,
+                              renewal: !!extension,
+                            });
+                            setSentTo(email);
+                          });
+                        }}
+                      >
+                        {t("发送邮箱验证码", "Send verification code")}
+                      </button>
+                      {sentTo && (
+                        <small role="status">
+                          {t("已发送至 ", "Code sent to ")}
+                          {sentTo}
+                        </small>
+                      )}
+                      <label>
+                        {t(
+                          "8 位验证码（10 分钟内有效）",
+                          "8-digit code (valid for 10 minutes)",
+                        )}
+                        <input
+                          name="email_code"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          pattern="[0-9]{8}"
+                          maxLength={8}
+                          required
+                        />
+                      </label>
+                    </fieldset>
                   )}
                   <label>
                     {t("付款方式", "Payment method")}
@@ -964,7 +1031,7 @@ export function PurchasePanel({
                       ))}
                     </select>
                   </label>
-                  {manual && (
+                  {manual && applied?.total !== 0 && (
                     <div className="cherry-contact" key={channel + mode}>
                       {mode === "production" && channel === "email" && (
                         <span>
