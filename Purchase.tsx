@@ -24,6 +24,7 @@ type Offer = {
 };
 type Catalog = {
   channelModes?: Record<string, string>;
+  alipayQrAuto?: boolean;
   channels?: string[];
   mode: string;
   items: Offer[];
@@ -37,6 +38,12 @@ type Order = {
   sku: string;
   days: number;
   qrVersion?: string;
+  reconciliation?: {
+    memo: string;
+    discount: number;
+    payUntil: number;
+    reviewAfter: number;
+  } | null;
   channel?: string;
   deadline?: number;
   state: string;
@@ -47,6 +54,60 @@ type Order = {
   vk?: object;
 };
 const money = (n: number) => "¥" + (n / 100).toFixed(2);
+function PaymentDeadline({ cutoff, en }: { cutoff: number; en: boolean }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    // Use wall time, not ticks: a background tab may miss many intervals.
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const left = Math.max(0, cutoff - Math.floor(now / 1000));
+  return (
+    <span>
+      {en ? "Pay before" : "付款截止"} ·{" "}
+      {new Date(cutoff * 1000).toLocaleString()}{" "}
+      <b
+        role="timer"
+        style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+      >
+        {en ? "Time left" : "剩余"} {Math.floor(left / 60)}:
+        {String(left % 60).padStart(2, "0")}
+      </b>
+    </span>
+  );
+}
+function PaymentNote({ memo, en }: { memo: string; en: boolean }) {
+  const text = useRef<HTMLElement>(null);
+  const [message, setMessage] = useState("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(memo);
+      setMessage(en ? "Payment note copied" : "已复制转账备注");
+    } catch {
+      // Embedded webviews may not grant clipboard access.
+      if (text.current) window.getSelection()?.selectAllChildren(text.current);
+      setMessage(
+        en ? "Copy the full request ID manually" : "请手动复制完整申请编号",
+      );
+    }
+  }
+  return (
+    <>
+      <span>
+        {en
+          ? "Use only this request ID as the payment note: "
+          : "转账备注只填完整申请编号："}
+        <code ref={text} style={{ userSelect: "all" }}>
+          {memo}
+        </code>
+      </span>
+      <button type="button" onClick={copy}>
+        {en ? "Copy payment note" : "复制转账备注"}
+      </button>
+      {message && <small role="status">{message}</small>}
+    </>
+  );
+}
 export type ConfirmationProps = {
   title: string;
   message: string;
@@ -226,6 +287,14 @@ export function PurchasePanel({
   const [choice, chooseChannel] = useState("");
   const channel = channels.includes(choice) ? choice : channels[0];
   const mode = modeOf(channel);
+  const autoQrLabel = t(
+    "支付宝扫码 · 自动查账",
+    "Alipay QR · automatic verification",
+  );
+  const autoQr =
+    channel === "alipay_qr" && mode === "production"
+      ? catalog?.alipayQrAuto
+      : undefined;
   const manual = channel !== "alipay";
   const [prompt, ask] = useState<{
     title: string;
@@ -249,16 +318,49 @@ export function PurchasePanel({
   }
   const [qr, showQr] = useState<{
     id: string;
-    version?: string;
-    image: string | null;
+    version: string;
+    image: string;
   }>();
   const manualOrder = order?.channel && order.channel !== "alipay";
+  // The order snapshot, not today's catalog, controls a resumed request.
+  const scan =
+    order?.channel === "alipay_qr" && order.mode === "production"
+      ? order.reconciliation
+      : undefined;
+  const cutoff = scan?.payUntil;
+  const [elapsed, setElapsed] = useState<number>();
+  useEffect(() => {
+    if (!cutoff || !order?.qrVersion) return;
+    // Clear an already-displayed code even if status polling stalls.
+    const timer = window.setTimeout(
+      () => {
+        setElapsed(cutoff);
+        showQr(undefined);
+      },
+      Math.max(0, cutoff * 1000 - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [cutoff, order?.qrVersion]);
+  const expired =
+    !!scan && (elapsed === cutoff || Date.now() >= scan.payUntil * 1000);
+  const stopPayment =
+    expired ||
+    (order?.mode === "production" &&
+      (order.channel === "wechat" || order.channel === "alipay_qr") &&
+      !order.qrVersion);
+  function hidePaymentCode() {
+    showQr(undefined);
+    update((previous) =>
+      previous?.qrVersion ? { ...previous, qrVersion: undefined } : previous,
+    );
+  }
+  const orderChannel = scan ? autoQrLabel : names[order?.channel ?? ""];
   function transferPrices(
     rows: PriceRow[],
     selected: string,
     total: number,
     sandbox: boolean,
-    preview = false,
+    { preview = false, qrDiscount = 0, stopped = false } = {},
   ) {
     const current = rows.find((r) => r.id === selected);
     return (
@@ -282,26 +384,41 @@ export function PurchasePanel({
             <span>{money(r.total)}</span>
           </div>
         ))}
-        {current && current.total > total && (
+        {current && current.total > total + qrDiscount && (
           <div className="cherry-price-row">
             <span>{t("折扣码减免", "Coupon discount")}</span>
-            <span>−{money(current.total - total)}</span>
+            <span>−{money(current.total - total - qrDiscount)}</span>
+          </div>
+        )}
+        {qrDiscount > 0 && (
+          <div className="cherry-price-row">
+            <span>{t("扫码优惠", "QR discount")}</span>
+            <span>−{money(qrDiscount)}</span>
           </div>
         )}
         <div className="cherry-price-row cherry-due">
           <b>
             {sandbox
               ? t("模拟金额 · 请勿付款", "Test amount · do not pay")
-              : t("本次应转", "Transfer amount")}
+              : stopped
+                ? t("订单金额 · 请勿付款", "Order amount · do not pay")
+                : preview && autoQr
+                  ? t("预计金额", "Estimated amount")
+                  : t("本次应转", "Transfer amount")}
           </b>
           <b>{money(total)}</b>
         </div>
-        {!sandbox && (
+        {!sandbox && !stopped && (
           <small>
-            {t(
-              "静态收款码不会自动填写金额。请只转本次应转金额，其他版本价格仅供对照。",
-              "Enter only the transfer amount shown above. Static QR codes do not fill it in. Other editions are for comparison.",
-            )}
+            {preview && autoQr
+              ? t(
+                  "同额订单可能有额外优惠。请在提交后核对最终应付金额。",
+                  "A small QR discount may apply. Check the final amount after submitting.",
+                )
+              : t(
+                  "静态收款码不会自动填写金额。请只转本次应转金额，其他版本价格仅供对照。",
+                  "Enter only the transfer amount shown above. Static QR codes do not fill it in. Other editions are for comparison.",
+                )}
           </small>
         )}
       </div>
@@ -400,7 +517,25 @@ export function PurchasePanel({
           ticket,
         );
         if (stop) return;
-        if (!o.qrVersion) showQr(undefined);
+        const scan = o.reconciliation;
+        if (
+          scan != null &&
+          (o.mode !== "production" ||
+            o.channel !== "alipay_qr" ||
+            scan.memo !== ticket.id ||
+            !/^[a-f0-9]{32}$/.test(scan.memo) ||
+            !Number.isSafeInteger(scan.payUntil) ||
+            !Number.isSafeInteger(scan.reviewAfter) ||
+            scan.reviewAfter < scan.payUntil ||
+            !Number.isInteger(scan.discount) ||
+            scan.discount < 0 ||
+            scan.discount > 9)
+        ) {
+          showQr(undefined);
+          update(undefined);
+          throw new TypeError("Invalid QR payment terms");
+        }
+        if (!o.qrVersion || o.state !== "pending") showQr(undefined);
         update(o);
         report("");
         if (
@@ -414,7 +549,10 @@ export function PurchasePanel({
         )
           return;
       } catch (e) {
-        if (!stop) fail(e);
+        if (!stop) {
+          hidePaymentCode();
+          fail(e);
+        }
       }
       if (!stop) timer = window.setTimeout(refresh, 5000);
     }
@@ -451,7 +589,10 @@ export function PurchasePanel({
   return (
     <details
       className="cherry-buy"
-      onToggle={(e) => show(e.currentTarget.open)}
+      onToggle={(e) => {
+        if (!e.currentTarget.open) hidePaymentCode();
+        show(e.currentTarget.open);
+      }}
     >
       <summary>
         {t("购买、续期或迁移授权", "Buy, renew or transfer a license")}
@@ -503,6 +644,7 @@ export function PurchasePanel({
             disabled={busy || !!prompt}
             onClick={() => {
               resetOffer();
+              hidePaymentCode();
               move(!moving);
               report("");
               sendTo("");
@@ -839,6 +981,7 @@ export function PurchasePanel({
                     const remember = manual && fields.has("remember");
                     const data = {
                       channel,
+                      alipayQrAuto: autoQr,
                       permit: extension?.permit,
                       manual_consent: manual && fields.has("manualConsent"),
                       product,
@@ -1044,7 +1187,11 @@ export function PurchasePanel({
                     >
                       {channels.map((c) => (
                         <option key={c} value={c}>
-                          {names[c]}
+                          {c === "alipay_qr" &&
+                          modeOf(c) === "production" &&
+                          catalog?.alipayQrAuto
+                            ? autoQrLabel
+                            : names[c]}
                           {modeOf(c) === "sandbox"
                             ? t("（沙箱测试）", " (sandbox)")
                             : ""}
@@ -1053,7 +1200,10 @@ export function PurchasePanel({
                     </select>
                   </label>
                   {manual && applied?.total !== 0 && (
-                    <div className="cherry-contact" key={channel + mode}>
+                    <div
+                      className="cherry-contact"
+                      key={channel + mode + autoQr}
+                    >
                       {mode === "production" && channel === "email" && (
                         <span>
                           {t(
@@ -1071,7 +1221,7 @@ export function PurchasePanel({
                           offer.sku.id,
                           applied?.total ?? offer.total,
                           mode === "sandbox",
-                          true,
+                          { preview: true },
                         )}
                       <label className="agree">
                         <input name="manualConsent" type="checkbox" required />
@@ -1080,7 +1230,12 @@ export function PurchasePanel({
                               "我知道这是测试申请，不会实际付款，也不会取得正式授权。",
                               "This test request needs no payment and cannot issue a production license.",
                             )
-                          : afterPay}
+                          : autoQr
+                            ? t(
+                                "我会在 15 分钟内按订单金额付款，备注只填完整申请编号。自动查账未确认时，我会邮件联系商家核对，不重复付款。",
+                                "I will pay the exact amount within 15 minutes and use only the full request ID as my note. If not verified, I will email the seller, not pay again.",
+                              )
+                            : afterPay}
                       </label>
                       <label className="agree">
                         <input name="remember" type="checkbox" />
@@ -1136,15 +1291,23 @@ export function PurchasePanel({
                   </small>
                   <span role="status">
                     {manualOrder && order.state === "pending"
-                      ? t("等待人工确认", "Awaiting manual confirmation")
+                      ? scan
+                        ? t("等待到账确认", "Awaiting payment verification")
+                        : t("等待人工确认", "Awaiting manual confirmation")
                       : states[order.state] || order.state}
                   </span>
                   {order.state === "pending" && (
                     <>
                       {manualOrder ? (
                         <div className="cherry-contact">
-                          <strong>{names[order.channel!]}</strong>
-                          {order.deadline && (
+                          <strong>{orderChannel}</strong>
+                          {scan && !stopPayment && (
+                            <>
+                              <PaymentDeadline cutoff={scan.payUntil} en={en} />
+                              <PaymentNote memo={scan.memo} en={en} />
+                            </>
+                          )}
+                          {!scan && order.deadline && (
                             <span>
                               {t(
                                 "请在此时间前完成核款",
@@ -1168,6 +1331,18 @@ export function PurchasePanel({
                                 "Email us to arrange payment.",
                               )}
                             </span>
+                          ) : stopPayment ? (
+                            <span role="alert">
+                              {expired
+                                ? t(
+                                    "当前订单已停止收款，请勿转账。",
+                                    "Payment is closed for this request. Do not transfer money.",
+                                  )
+                                : t(
+                                    "收款码暂不可用，请勿转账。请邮件联系商家。",
+                                    "QR unavailable. Do not pay. Email the seller.",
+                                  )}
+                            </span>
                           ) : !order.qrVersion ? (
                             <span>
                               {t(
@@ -1177,37 +1352,42 @@ export function PurchasePanel({
                             </span>
                           ) : qr?.id === ticket.id &&
                             qr.version === order.qrVersion ? (
-                            qr.image ? (
-                              <>
-                                <img
-                                  src={qr.image}
-                                  alt={names[order.channel!]}
-                                />
-                                <span>
-                                  {t(
-                                    "请核对收款人和金额，备注申请编号。",
-                                    "Check the payee and amount. Include your request ID in the payment note.",
-                                  )}
-                                </span>
-                              </>
-                            ) : (
+                            <>
+                              <img src={qr.image} alt={orderChannel} />
                               <span>
                                 {t(
-                                  "收款码已停用，请先邮件联系。",
-                                  "QR code unavailable. Contact us first.",
+                                  "请核对收款人和金额，备注申请编号。",
+                                  "Check the payee and amount. Include your request ID in the payment note.",
                                 )}
                               </span>
-                            )
+                            </>
                           ) : (
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() =>
                                 void run(async () => {
+                                  // The account or order may change during this request.
                                   const res = await request<{
                                     version?: string;
                                     image: string | null;
-                                  }>("/orders/" + ticket.id + "/qr", ticket);
+                                  }>(
+                                    "/orders/" + ticket.id + "/qr",
+                                    ticket,
+                                  ).catch((error) => {
+                                    hidePaymentCode();
+                                    throw error;
+                                  });
+                                  if (
+                                    !res?.version ||
+                                    res.version !== order.qrVersion ||
+                                    typeof res.image !== "string" ||
+                                    !res.image.startsWith(
+                                      "data:image/png;base64,",
+                                    ) ||
+                                    (scan && Date.now() >= scan.payUntil * 1000)
+                                  )
+                                    return hidePaymentCode();
                                   showQr({
                                     id: ticket.id,
                                     version: res.version,
@@ -1232,14 +1412,49 @@ export function PurchasePanel({
                             order.sku,
                             order.total,
                             order.mode === "sandbox",
+                            {
+                              qrDiscount: scan?.discount,
+                              stopped: stopPayment,
+                            },
                           )}
-                          {order.mode !== "sandbox" && <span>{afterPay}</span>}
+                          {scan ? (
+                            <>
+                              <span>
+                                {Date.now() >= scan.reviewAfter * 1000
+                                  ? t(
+                                      "尚未确认到账。如已付款，请发邮件联系商家核对，切勿重复付款。",
+                                      "Not confirmed. If you paid, email the seller. Do not pay again.",
+                                    )
+                                  : t(
+                                      "付款后本页会自动刷新，请勿重复付款。若到 {time} 仍未确认，请邮件联系商家。",
+                                      "This page refreshes automatically. Do not pay twice. If unconfirmed by {time}, email the seller.",
+                                    ).replace(
+                                      "{time}",
+                                      new Date(
+                                        scan.reviewAfter * 1000,
+                                      ).toLocaleString(),
+                                    )}
+                              </span>
+                              {order.deadline && (
+                                <small>
+                                  {t("人工核对截止", "Manual review deadline")}{" "}
+                                  ·{" "}
+                                  {new Date(
+                                    order.deadline * 1000,
+                                  ).toLocaleString()}
+                                </small>
+                              )}
+                            </>
+                          ) : (
+                            order.mode !== "sandbox" &&
+                            !stopPayment && <span>{afterPay}</span>
+                          )}
                           {order.mode === "production" && (
                             <>
                               <a href={emailRequest}>
-                                {order.channel === "email" ||
-                                !order.qrVersion ||
-                                qr?.image === null
+                                {scan ||
+                                order.channel === "email" ||
+                                !order.qrVersion
                                   ? t("发邮件联系商家", "Email the seller")
                                   : t(
                                       "我已付款，发邮件申请授权",
