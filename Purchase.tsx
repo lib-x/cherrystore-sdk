@@ -1,6 +1,13 @@
 import * as React from "react";
 import { useState, useEffect, useRef } from "react";
 import "./purchase.css";
+import {
+  LicenseBanner,
+  LicenseUpdateNotice,
+  type UpdateActions,
+  type PackageIdentity,
+} from "./Banner";
+export * from "./Banner";
 type Renewal = {
   sku: string;
   mode: string;
@@ -12,7 +19,7 @@ type Renewal = {
 };
 type Offer = {
   renewTotal?: number;
-  sku: { id: string; label: string; days: number; tier: number };
+  sku: PackageIdentity & { days: number };
   total: number;
 };
 type Catalog = {
@@ -78,6 +85,7 @@ function InlineConfirmation({
   );
 }
 export function PurchasePanel({
+  updates,
   Confirmation = InlineConfirmation,
   gateway,
   product,
@@ -91,6 +99,7 @@ export function PurchasePanel({
   email = "",
   owner = "",
 }: {
+  updates?: Omit<UpdateActions, "en">;
   Confirmation?: React.ComponentType<ConfirmationProps>;
   gateway: string;
   product: string;
@@ -449,6 +458,7 @@ export function PurchasePanel({
       </summary>
       {open && (
         <>
+          {updates && <LicenseUpdateNotice en={en} {...updates} />}
           <details className="purchase-terms">
             <summary>
               {t(
@@ -867,6 +877,17 @@ export function PurchasePanel({
                     });
                   }}
                 >
+                  <LicenseBanner
+                    tier={offer.sku.tier}
+                    title={
+                      edition(offer.sku.label).split(" · ")[0] ??
+                      offer.sku.label
+                    }
+                    sku={offer.sku}
+                  >
+                    {offer.sku.days}
+                    {t(" 天", " days")} · {money(applied?.total ?? offer.total)}
+                  </LicenseBanner>
                   <label>
                     {t("授权版本", "Edition")}
                     <select

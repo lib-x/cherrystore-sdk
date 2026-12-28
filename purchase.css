@@ -135,3 +135,118 @@ details.cherry-buy {
 .cherry-buy .cherry-confirm button:last-child {
   color: #b42335;
 }
+.cherry-banner {
+  --ink: #37465c;
+  --glow: #536990;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: linear-gradient(118deg, var(--ink), var(--glow));
+  color: white;
+  border-radius: 15px;
+  padding: 18px 20px;
+  text-align: left;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.cherry-banner[data-theme="jade"] {
+  --ink: #103f37;
+  --glow: #257360;
+}
+.cherry-banner[data-theme="ocean"] {
+  --ink: #142d56;
+  --glow: #235fa0;
+}
+.cherry-banner[data-theme="amber"] {
+  --ink: #422913;
+  --glow: #91601f;
+}
+.cherry-banner[data-theme="iris"] {
+  --ink: #31235f;
+  --glow: #7054a7;
+}
+.cherry-banner[data-theme="rose"] {
+  --ink: #60223b;
+  --glow: #a53b60;
+}
+.cherry-banner::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -120% -10% -120% 38%;
+  background: repeating-radial-gradient(
+    ellipse at 77% 30%,
+    transparent 0 11px,
+    #fff2 12px,
+    transparent 13px
+  );
+  transform: rotate(-22deg);
+  pointer-events: none;
+}
+.cherry-banner > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.cherry-banner b {
+  display: block;
+  font-size: 17px;
+  letter-spacing: 0.02em;
+  color: inherit;
+}
+.cherry-banner small,
+.cherry-banner .cherry-meta {
+  color: inherit;
+  font-size: 13px;
+}
+.cherry-banner .cherry-meta {
+  margin-inline-start: auto;
+}
+.cherry-update {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin-block: 8px;
+  text-align: left;
+}
+.cherry-update span:empty {
+  display: none;
+}
+.cherry-update button {
+  justify-self: start;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  background: transparent;
+  color: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  padding: 7px 12px;
+  min-height: 38px;
+  border-radius: 9px;
+  margin: 2px 6px 2px 0;
+}
+.cherry-update div button:first-child {
+  background: #176154;
+  color: white;
+}
+.cherry-update button:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.cherry-update button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .cherry-banner {
+    border: 1px solid CanvasText;
+  }
+  .cherry-banner::after {
+    display: none;
+  }
+}

@@ -1,7 +1,9 @@
 //! A v2 file is a signed purchase. Only a current device lease grants access.
+mod slots;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub use slots::{SlotRequest, SlotResponse};
 use std::path::Path;
 use vouchkit_client::DeviceKey;
 use vouchkit_core::{
@@ -57,7 +59,7 @@ impl<P: Product> Purchase<P> {
         opts.clock_skew_secs = 0;
         Ok(opts)
     }
-    fn claims(&self, time: u64) -> Result<(Verifier, Access)> {
+    fn verifier() -> Result<Verifier> {
         use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
         let (id, encoded) = P::PUBLIC_KEY.trim().split_once(':').context("key format")?;
         let bytes = STANDARD_NO_PAD.decode(encoded)?;
@@ -70,6 +72,10 @@ impl<P: Product> Purchase<P> {
             )],
             None,
         );
+        Ok(verifier)
+    }
+    fn claims(&self, time: u64) -> Result<(Verifier, Access)> {
+        let verifier = Self::verifier()?;
         ensure!(matches!(
             verifier.verify(&self.license, &Self::options(time)?)?,
             VerifyOutcome::NeedsActivation(_)
@@ -112,6 +118,11 @@ impl<P: Product> Purchase<P> {
             p.class == Class::Lease
                 && p.entitlement_id == access.id
                 && p.tier == access.tier
+                && p.features
+                    == verifier
+                        .authenticate(&decode_token(&self.license)?)?
+                        .payload()
+                        .features
                 && p.subject == access.subject
                 && p.device_pub.is_some()
                 && p.grace_secs == 0
@@ -192,18 +203,7 @@ impl<P: Product> Purchase<P> {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         // A lapsed lease can identify its device but never grants application access.
-        use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-        let (kid, key) = P::PUBLIC_KEY.trim().split_once(':').context("key format")?;
-        let verifier = Verifier::new(
-            &[(
-                kid.parse()?,
-                STANDARD_NO_PAD
-                    .decode(key)?
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("key length"))?,
-            )],
-            None,
-        );
+        let verifier = Self::verifier()?;
         let signed = verifier.authenticate(&decode_token(lease)?)?;
         let p = signed.payload();
         ensure!(
