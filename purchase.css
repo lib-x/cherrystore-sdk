@@ -230,6 +230,7 @@ details.cherry-buy {
   border-radius: 9px;
   margin: 2px 6px 2px 0;
 }
+.cherry-update button[data-feature],
 .cherry-update div button:first-child {
   background: #176154;
   color: white;

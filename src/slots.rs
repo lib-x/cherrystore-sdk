@@ -30,6 +30,44 @@ fn check_payload(mut before: LicensePayload, after: &LicensePayload) -> Result<(
     Ok(())
 }
 
+// An update ticket is opaque. Bind the signed delta to what the user saw too.
+fn check_additions(
+    before: &LicensePayload,
+    after: &LicensePayload,
+    expected: &[u16],
+) -> Result<()> {
+    let actual = after
+        .features
+        .ranges()
+        .iter()
+        .flat_map(|&(a, b)| a..=b)
+        .filter(|id| !before.features.contains(*id));
+    let mut ids = expected.to_vec();
+    ids.sort_unstable();
+    ensure!(actual.eq(ids), "unexpected feature changes");
+    Ok(())
+}
+
+fn notice(value: &Value) -> Result<Value> {
+    ensure!(
+        value.is_object()
+            && (value.get("banner").is_some()
+                || value.get("status").is_some()
+                || value["update"].is_object())
+    );
+    let mut result = json!({"banner":value["banner"],"update":value["update"]});
+    if let Some(status @ ("disabled" | "pickup" | "restricted" | "current" | "available")) =
+        value["status"].as_str()
+    {
+        result["status"] = json!(status);
+        if !value["missing"].is_null() {
+            let missing: Vec<u16> = serde_json::from_value(value["missing"].clone())?;
+            result["missing"] = json!(missing);
+        }
+    }
+    Ok(result)
+}
+
 impl<P: Product> Purchase<P> {
     /// Check when `ticket` is absent. Only submit a ticket after explicit consent.
     /// Offline documents require an additional opt-in even for a check.
@@ -39,6 +77,19 @@ impl<P: Product> Purchase<P> {
         time: u64,
         action: SlotRequest,
     ) -> Result<SlotResponse> {
+        Self::slots_with_expected(raw, path, time, action, None).await
+    }
+
+    /// Like `slots`, but optionally require the exact set of slot IDs confirmed in the UI.
+    /// The expected set is checked locally, never sent to the gateway to select rights.
+    pub async fn slots_with_expected(
+        raw: &[u8],
+        path: &Path,
+        time: u64,
+        action: SlotRequest,
+        expected: Option<&[u16]>,
+    ) -> Result<SlotResponse> {
+        ensure!(expected.is_none_or(|ids| action.ticket.is_some() && !ids.is_empty()));
         let old: Self = serde_json::from_slice(raw)?;
         let verifier = Self::verifier()?;
         let signed = verifier.authenticate(&decode_token(&old.license)?)?;
@@ -89,9 +140,15 @@ impl<P: Product> Purchase<P> {
             .json(&body)
             .send()
             .await
-            .map_err(reqwest::Error::without_url)?
-            .error_for_status()
             .map_err(reqwest::Error::without_url)?;
+        if !apply && res.status() == reqwest::StatusCode::BAD_REQUEST {
+            // Do not forward arbitrary error bodies or reveal whether a grant exists.
+            return Ok(SlotResponse {
+                notice: json!({"status":"unmatched"}),
+                replacement: None,
+            });
+        }
+        ensure!(res.status().is_success(), "gateway rejected license update");
         let mut bytes = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(reqwest::Error::without_url)? {
             ensure!(bytes.len() + chunk.len() <= 32768);
@@ -99,9 +156,8 @@ impl<P: Product> Purchase<P> {
         }
         let value: Value = serde_json::from_slice(&bytes)?;
         if !apply {
-            ensure!(value.is_object());
             return Ok(SlotResponse {
-                notice: json!({"banner":value["banner"],"update":value["update"]}),
+                notice: notice(&value)?,
                 replacement: None,
             });
         }
@@ -109,6 +165,9 @@ impl<P: Product> Purchase<P> {
         ensure!(next.format == old.format && next.domain == old.domain && next.lease.is_none());
         let replacement = verifier.authenticate(&decode_token(&next.license)?)?;
         check_payload(p.clone(), replacement.payload())?;
+        if let Some(ids) = expected {
+            check_additions(p, replacement.payload(), ids)?;
+        }
         if next.format == 2 {
             ensure!(next.update(path, time).await?, "inactive grant");
         }
@@ -123,6 +182,20 @@ impl<P: Product> Purchase<P> {
 mod tests {
     use super::*;
     use vouchkit_core::FeatureSlots;
+
+    #[test]
+    fn checks_distinguish_policy_from_legacy_without_forwarding_documents() {
+        assert!(notice(&json!({})).is_err());
+        assert_eq!(
+            notice(&json!({"banner":null})).unwrap(),
+            json!({"banner":null,"update":null})
+        );
+        assert_eq!(
+            notice(&json!({"status":"restricted","missing":[6001],"vk":"private"})).unwrap(),
+            json!({"status":"restricted","missing":[6001],"banner":null,"update":null})
+        );
+        assert!(notice(&json!({"status":"current","missing":[-1]})).is_err());
+    }
 
     #[test]
     fn only_strict_feature_supersets_of_the_same_grant_are_installable() {
@@ -152,6 +225,12 @@ mod tests {
         assert!(check_payload(old.clone(), &next).is_err());
         next.features = FeatureSlots::try_from_ranges(&[(101, 102)]).unwrap();
         assert!(check_payload(old.clone(), &next).is_ok());
+        assert!(check_additions(&old, &next, &[102]).is_ok());
+        assert!(check_additions(&old, &next, &[6001]).is_err());
+        assert!(check_additions(&old, &next, &[102, 102]).is_err());
+        next.features = FeatureSlots::try_from_ranges(&[(101, 102), (6001, 6001)]).unwrap();
+        assert!(check_additions(&old, &next, &[6001]).is_err());
+        assert!(check_additions(&old, &next, &[6001, 102]).is_ok());
         next.expires_at = None;
         assert!(check_payload(old.clone(), &next).is_err());
         next.expires_at = old.expires_at;
