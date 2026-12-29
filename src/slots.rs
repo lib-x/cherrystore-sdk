@@ -129,6 +129,9 @@ impl<P: Product> Purchase<P> {
                     && p.class == Class::Standalone
             );
             ensure!(p.product.starts_with(&format!("{}.", P::NAME)));
+            if p.product == format!("{}.machine", P::NAME) {
+                ensure!(machine_binding(P::NAME, &old.domain, p.device_hint, p.tags));
+            }
             p.license_id
         };
         let op = if apply { "apply-slots" } else { "slots" };

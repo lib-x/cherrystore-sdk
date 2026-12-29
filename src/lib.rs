@@ -1,6 +1,9 @@
 //! A v2 file is a signed purchase. Only a current device lease grants access.
+mod machine;
+mod release;
 mod slots;
 use anyhow::{Context, Result, ensure};
+pub use machine::{device_id, machine_binding};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub use slots::{SlotRequest, SlotResponse};
@@ -35,6 +38,7 @@ pub struct Purchase<P: Product> {
 pub struct Access {
     pub id: [u8; 16],
     commitment: [u8; 16],
+    machine: Option<[u8; 16]>,
     pub issued: u64,
     pub subject: String,
     pub tier: u8,
@@ -82,20 +86,18 @@ impl<P: Product> Purchase<P> {
         ));
         let signed = verifier.authenticate(&decode_token(&self.license)?)?;
         let p = signed.payload();
-        let hash = Sha256::digest(self.domain.as_bytes());
         ensure!(
             matches!(p.tier, 2 | 3)
                 && p.max_devices == 1
                 && (self.domain != "*" || p.tier == 3)
-                && p.tags
-                    .as_ref()
-                    .is_some_and(|tags| tags.as_flattened() == hash.as_slice())
+                && machine::matches(P::NAME, &self.domain, p.device_hint, p.tags)
         );
         Ok((
             verifier,
             Access {
                 id: p.entitlement_id,
                 commitment: p.license_id,
+                machine: p.device_hint,
                 issued: p.issued_at,
                 subject: p.subject.clone(),
                 tier: p.tier,
@@ -118,6 +120,8 @@ impl<P: Product> Purchase<P> {
             p.class == Class::Lease
                 && p.entitlement_id == access.id
                 && p.tier == access.tier
+                && p.device_hint == access.machine
+                && machine::matches(P::NAME, &self.domain, p.device_hint, p.tags)
                 && p.features
                     == verifier
                         .authenticate(&decode_token(&self.license)?)?
@@ -210,6 +214,7 @@ impl<P: Product> Purchase<P> {
             p.product == P::NAME
                 && p.class == Class::Lease
                 && p.device_pub == Some(device.public())
+                && machine::matches(P::NAME, &self.domain, p.device_hint, p.tags)
         );
         let token = hex::encode(random_bytes::<32>()?);
         let digest = hex::encode(Sha256::digest(token.as_bytes()));
@@ -269,7 +274,7 @@ impl<P: Product> Purchase<P> {
                     self.license.clone(),
                     access.id,
                     &device,
-                    None,
+                    access.machine,
                     Self::options(time)?.app_version,
                 )?)
         };
@@ -333,6 +338,7 @@ mod tests {
         let proof = "a".repeat(64);
         let access = Access {
             id: [1; 16],
+            machine: None,
             commitment: Sha256::digest(proof.as_bytes())[..16].try_into().unwrap(),
             issued: 0,
             subject: String::new(),

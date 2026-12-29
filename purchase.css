@@ -251,3 +251,37 @@ details.cherry-buy {
     display: none;
   }
 }
+.cherry-buy .cherry-device,
+.cherry-buy .cherry-binding {
+  padding: 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  margin-block: 10px;
+}
+.cherry-buy .cherry-device {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cherry-device > div:first-child {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+.cherry-device code {
+  display: block;
+  font-size: 0.95em;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.cherry-buy .cherry-device > button {
+  width: auto;
+  padding-inline: 14px;
+}
+.cherry-device > [role="status"]:not(:empty),
+.cherry-device .cherry-confirm {
+  flex-basis: 100%;
+}
+.cherry-device > [role="status"]:empty {
+  position: absolute;
+}

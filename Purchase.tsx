@@ -1,6 +1,8 @@
 import * as React from "react";
 import { useState, useEffect, useRef } from "react";
 import "./purchase.css";
+import { DevicePanel, validDevice, type ServerDevice } from "./Device";
+export type { ServerDevice } from "./Device";
 import {
   LicenseBanner,
   LicenseUpdateNotice,
@@ -19,7 +21,11 @@ type Renewal = {
 };
 type Offer = {
   renewTotal?: number;
-  sku: PackageIdentity & { days: number };
+  sku: PackageIdentity & {
+    days: number;
+    machine_bound?: boolean;
+    device_limit?: number;
+  };
   total: number;
 };
 type Catalog = {
@@ -148,6 +154,9 @@ function InlineConfirmation({
 export function PurchasePanel({
   updates,
   Confirmation = InlineConfirmation,
+  deviceId,
+  releaseId,
+  releaseDevice,
   gateway,
   product,
   en,
@@ -173,7 +182,7 @@ export function PurchasePanel({
   host?: string;
   email?: string;
   owner?: string;
-}) {
+} & ServerDevice) {
   const [unavailable, setUnavailable] = useState(false);
   async function request<T>(path: string, data?: object): Promise<T> {
     let r: Response;
@@ -253,6 +262,15 @@ export function PurchasePanel({
   const offer = extension
     ? offers?.find((o) => o.sku.id === extension.sku)
     : offers?.[index];
+  // Renewals always inherit the original order, not the live offer's policy.
+  const binding = !extension && offer?.sku.machine_bound === true;
+  const limit = offer?.sku.device_limit ?? 1;
+  const missingDevice =
+    binding &&
+    (!validDevice(deviceId) ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 32);
   function resetOffer(value?: Renewal) {
     extend(value);
     pick(0);
@@ -599,6 +617,14 @@ export function PurchasePanel({
       </summary>
       {open && (
         <>
+          <DevicePanel
+            en={en}
+            deviceId={deviceId}
+            releaseId={releaseId}
+            releaseDevice={releaseDevice}
+            Confirmation={Confirmation}
+            disabled={busy || !!prompt}
+          />
           {updates && <LicenseUpdateNotice en={en} {...updates} />}
           <details className="purchase-terms">
             <summary>
@@ -610,8 +636,8 @@ export function PurchasePanel({
             <p>{usage} </p>
             <p>
               {t(
-                "新授权自支付确认起算，不自动续费，不叠加原期限。限一台实例，首次激活需联网。通常每天续签，离线仅可用至最近租约或购买期限到期，最长 7 天。",
-                "A new term starts on payment confirmation. No automatic renewal or stacking. One instance. Activation requires Internet. Daily renewal, offline use until lease or purchase expiry, up to seven days.",
+                "新授权自支付确认起算，不自动续费，不叠加原期限。每份注册码限一台实例，首次激活需联网。通常每天续签，离线仅可用至最近租约或购买期限到期，最长 7 天。",
+                "A new term starts on payment confirmation. No automatic renewal or stacking. One instance per license file. Activation requires Internet. Daily renewal, offline use until lease or purchase expiry, up to seven days.",
               )}
             </p>
             <p>
@@ -628,8 +654,8 @@ export function PurchasePanel({
             </p>
             <p>
               {t(
-                "在线激活、续签和撤销检查向商城发送授权凭据、设备公钥或签名及版本。实例私钥留在本机。自动支付的领取凭据暂存于本标签页。人工申请可选择在本浏览器保留领取凭据，返回选购时移除。请妥善保管申请编号和授权文件。",
-                "Online activation, renewal and revocation checks send license tokens, device public key or signature and version to the store. Device private keys stay local. Automatic checkout uses a temporary tab token. For manual requests you can keep a claim token in this browser until returning to offers. Keep your request ID and license file safe.",
+                "一机一码套餐另发送按产品生成的设备码，不发送系统原始标识。在线激活、续签和撤销检查向商城发送授权凭据、设备公钥或签名及版本。实例私钥留在本机。自动支付的领取凭据暂存于本标签页。人工申请可选择在本浏览器保留领取凭据，返回选购时移除。请妥善保管申请编号和授权文件。",
+                "Machine-bound plans also send a product-specific device code, not the raw system ID. Online activation, renewal and revocation checks send license tokens, device public key or signature and version to the store. Device private keys stay local. Automatic checkout uses a temporary tab token. For manual requests you can keep a claim token in this browser until returning to offers. Keep your request ID and license file safe.",
               )}
             </p>
             <p>
@@ -661,8 +687,8 @@ export function PurchasePanel({
             <section>
               <p>
                 {t(
-                  "通过购买邮箱查看在线授权。同一实例可安装或切换正式授权。更换设备或绑定地址时才需要迁移。迁移将撤销旧授权，保留原到期日。旧设备离线时最多还可用 7 天。",
-                  "Verify your purchase email to install or switch online licenses on this instance. Transfer only when changing the device or host. Transfer revokes the old license and preserves expiry. Offline devices may retain access for up to 7 days.",
+                  "通过购买邮箱查看在线授权。同一实例可安装或切换正式授权。一机一码套餐请先释放旧设备，再联系商家签发新码。其他套餐仅在更换设备或绑定地址时迁移。迁移将撤销旧授权，保留原到期日。旧设备离线时最多还可用 7 天。",
+                  "Verify your purchase email to install or switch online licenses on this instance. For a machine-bound plan, release the old server and ask the seller for a new code. For other plans, transfer only when changing the device or host. Transfer revokes the old license and preserves expiry. Offline devices may retain access for up to 7 days.",
                 )}
               </p>
               {moved ? (
@@ -976,7 +1002,7 @@ export function PurchasePanel({
                   key={extension?.token ?? "new"}
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (needsQuote || busy) return;
+                    if (needsQuote || busy || missingDevice) return;
                     const fields = new FormData(e.currentTarget);
                     const remember = manual && fields.has("remember");
                     const data = {
@@ -986,6 +1012,8 @@ export function PurchasePanel({
                       manual_consent: manual && fields.has("manualConsent"),
                       product,
                       sku: offer.sku.id,
+                      deviceId: binding ? deviceId : undefined,
+                      deviceLimit: binding ? limit : undefined,
                       total: applied?.total ?? offer.total,
                       code: code.trim(),
                       days: offer.sku.days,
@@ -1049,10 +1077,32 @@ export function PurchasePanel({
                         <option key={sku.id} value={i}>
                           {edition(sku.label)} · {sku.days}
                           {t(" 天", " days")} · {money(total)}
+                          {!extension && sku.machine_bound
+                            ? t(" · 一机一码", " · Machine-bound")
+                            : ""}
                         </option>
                       ))}
                     </select>
                   </label>
+                  {binding && (
+                    <aside className="cherry-binding" role="status">
+                      <b>
+                        {t("一机一码", "Machine-bound")} · {limit}{" "}
+                        {t("台服务端", limit === 1 ? "server" : "servers")}
+                      </b>
+                      <div>
+                        {missingDevice
+                          ? t(
+                              "请在目标服务器的管理员授权页确认设备码后购买。",
+                              "Purchase from the target server's admin page with its device code.",
+                            )
+                          : t(
+                              "下单会向商店发送上方设备码，首个注册码仅限本机。每台服务端使用独立注册码，释放后需重新签发。",
+                              "Checkout sends the code above to the store. Each server requires its own license. The first is for this server only. A released license cannot be reused.",
+                            )}
+                      </div>
+                    </aside>
+                  )}
                   <label>
                     {t("绑定地址（不含端口）", "Host without port")}
                     <input
@@ -1075,8 +1125,8 @@ export function PurchasePanel({
                   </label>
                   <small>
                     {t(
-                      "限一台实例，首次激活和定期续签需要联网。付款后请返回此页领取。",
-                      "One instance. Activation and periodic renewal require Internet. Return here after payment.",
+                      "每份注册码限一台实例，首次激活和定期续签需要联网。付款后请返回此页领取。",
+                      "One server per license file. Activation and periodic renewal require Internet. Return here after payment.",
                     )}
                   </small>
                   <label>
@@ -1250,7 +1300,14 @@ export function PurchasePanel({
                     <input
                       type="checkbox"
                       required
-                      key={channel + mode}
+                      key={JSON.stringify([
+                        channel,
+                        mode,
+                        offer.sku.id,
+                        binding,
+                        limit,
+                        deviceId,
+                      ])}
                       name="consent"
                       value="2026-12-16"
                     />
@@ -1259,7 +1316,7 @@ export function PurchasePanel({
                       "I have read the terms and disclaimer and agree to the privacy terms and data processing above.",
                     )}
                   </label>
-                  <button disabled={busy || needsQuote}>
+                  <button disabled={busy || needsQuote || missingDevice}>
                     {extension
                       ? t("提交续期订单", "Create renewal order")
                       : manual
