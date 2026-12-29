@@ -53,3 +53,5 @@ Run `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`,
 ### Web v0.5.1 — optional code redemption
 
 If the catalog returns `canRedeem: true`, PurchasePanel links to the configured gateway's `/api/redeem` in a separate tab. No coupon, device, email, product, session, domain or return URL is in the link. The store handles the claim and download; users import the resulting file as before. Older gateways omit the flag. Older clients can still import files obtained directly from the store, subject to support for the license type. This change requires no Rust SDK update.
+
+Web v0.5.2 discards the pending renewal permit on release, on a change of the installed release ID, or when renewal becomes unavailable. Hosts should omit `releaseId` and `renew` if the current license or store status cannot be verified. Collapsing the panel does not drop a pending release. No gateway or Rust SDK upgrade is required.

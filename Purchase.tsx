@@ -254,9 +254,20 @@ export function PurchasePanel({
   );
   const [order, update] = useState<Order>(),
     [error, report] = useState(""),
-    [busy, lock] = useState(false);
+    [processing, lock] = useState(false),
+    [releasing, setReleasing] = useState(false);
+  const busy = processing || releasing;
   const retry = useRef({ body: "", token: "" });
-  const [extension, extend] = useState<Renewal>();
+  // A renewal permit is valid only for the installed grant it was read for.
+  const [renewal, extend] = useState<{
+    value: Renewal;
+    grant?: string | null;
+  }>();
+  const extension =
+    renew && renewal?.grant === releaseId ? renewal?.value : undefined;
+  useEffect(() => {
+    if (renewal && !extension) resetOffer();
+  }, [renewal, extension]);
   const offers = catalog?.items.map((o) =>
     extension ? { ...o, total: o.renewTotal ?? o.total } : o,
   );
@@ -273,7 +284,7 @@ export function PurchasePanel({
       limit < 1 ||
       limit > 32);
   function resetOffer(value?: Renewal) {
-    extend(value);
+    extend(value ? { value, grant: releaseId } : undefined);
     pick(0);
     setQuote(undefined);
     setCode("");
@@ -519,7 +530,7 @@ export function PurchasePanel({
   }
   const [moving, move] = useState(false);
   useEffect(() => {
-    if (!open || busy || moving) return;
+    if (!open || processing || moving) return;
     let stop = false,
       timer: number | undefined;
     async function refresh() {
@@ -581,7 +592,7 @@ export function PurchasePanel({
       stop = true;
       clearTimeout(timer);
     };
-  }, [open, ticket, busy, moving]);
+  }, [open, ticket, processing, moving]);
   type Grant = {
     id: string;
     grant: string;
@@ -617,16 +628,29 @@ export function PurchasePanel({
       <summary>
         {t("购买、续期或迁移授权", "Buy, renew or transfer a license")}
       </summary>
+      <DevicePanel
+        open={open}
+        en={en}
+        deviceId={deviceId}
+        releaseId={releaseId}
+        releaseDevice={
+          releaseDevice &&
+          (async (expected) => {
+            // Do not retain a permit across a release, even on a lost reply.
+            setReleasing(true);
+            resetOffer();
+            try {
+              await releaseDevice(expected);
+            } finally {
+              setReleasing(false);
+            }
+          })
+        }
+        Confirmation={Confirmation}
+        disabled={busy || !!prompt}
+      />
       {open && (
         <>
-          <DevicePanel
-            en={en}
-            deviceId={deviceId}
-            releaseId={releaseId}
-            releaseDevice={releaseDevice}
-            Confirmation={Confirmation}
-            disabled={busy || !!prompt}
-          />
           {updates && <LicenseUpdateNotice en={en} {...updates} />}
           <details className="purchase-terms">
             <summary>

@@ -134,6 +134,7 @@ details.cherry-buy {
 }
 .cherry-buy .cherry-confirm button:last-child {
   color: #b42335;
+  color: light-dark(#b42335, #ffabb4);
 }
 .cherry-banner {
   --ink: #37465c;
@@ -291,6 +292,10 @@ details.cherry-buy {
   padding-block: 4px 12px;
   margin-block: 8px 12px;
   border-block-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+.cherry-buy .cherry-redeem small {
+  white-space: normal;
+  min-width: 0;
 }
 .cherry-buy .cherry-redeem a {
   color: inherit;

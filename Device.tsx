@@ -14,6 +14,7 @@ export function validDevice(value?: string | null): value is string {
 }
 
 export function DevicePanel({
+  open,
   en,
   deviceId,
   releaseId,
@@ -21,6 +22,7 @@ export function DevicePanel({
   Confirmation,
   disabled,
 }: ServerDevice & {
+  open: boolean;
   en: boolean;
   disabled: boolean;
   Confirmation: React.ComponentType<ConfirmationProps>;
@@ -30,7 +32,22 @@ export function DevicePanel({
   const [sending, send] = useState(false);
   const [done, released] = useState<string>();
   const t = (zh: string, english: string) => (en ? english : zh);
-  if (deviceId === undefined) return null;
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const restore = React.useRef(false);
+  React.useEffect(() => {
+    if (!open || confirm !== releaseId) ask(undefined);
+    if (done && releaseId && releaseId !== done) {
+      released(undefined);
+      set("");
+    }
+  }, [open, confirm, releaseId, done]);
+  React.useEffect(() => {
+    if (restore.current) {
+      restore.current = false;
+      trigger.current?.focus();
+    }
+  }, [confirm]);
+  if (!open || deviceId === undefined) return null;
   if (!validDevice(deviceId))
     return (
       <p>
@@ -78,7 +95,10 @@ export function DevicePanel({
               "This server will lose paid features. Its license cannot be reused. Other devices are unaffected. You will need a new license to return.",
             )}
             back={t("取消", "Cancel")}
-            dismiss={() => ask(undefined)}
+            dismiss={() => {
+              restore.current = true;
+              ask(undefined);
+            }}
             accept={() => {
               if (disabled || sending) return;
               ask(undefined);
@@ -110,6 +130,7 @@ export function DevicePanel({
         ) : (
           <button
             type="button"
+            ref={trigger}
             disabled={disabled || sending}
             onClick={() => ask(releaseId)}
           >
