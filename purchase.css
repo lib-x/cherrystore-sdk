@@ -285,3 +285,24 @@ details.cherry-buy {
 .cherry-device > [role="status"]:empty {
   position: absolute;
 }
+.cherry-buy .cherry-redeem {
+  display: grid;
+  justify-items: start;
+  padding-block: 4px 12px;
+  margin-block: 8px 12px;
+  border-block-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+.cherry-buy .cherry-redeem a {
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.cherry-buy .cherry-redeem a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

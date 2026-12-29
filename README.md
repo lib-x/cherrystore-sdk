@@ -49,3 +49,7 @@ For a locked feature pass `feature={{id: 6001, name: localizedName}}` to `Licens
 - Release retires one code permanently and frees its seat. Other seats retain their own grants. The seller can issue a fresh file for the next device. Continue `watch` for cached leases: an offline server may retain access until lease expiry (at most seven days). A timeout is not proof of revocation.
 
 Run `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and type-check the React entry with the host's React 18+ and TypeScript toolchain. No browser polyfill or new runtime JS dependency is required.
+
+### Web v0.5.1 — optional code redemption
+
+If the catalog returns `canRedeem: true`, PurchasePanel links to the configured gateway's `/api/redeem` in a separate tab. No coupon, device, email, product, session, domain or return URL is in the link. The store handles the claim and download; users import the resulting file as before. Older gateways omit the flag. Older clients can still import files obtained directly from the store, subject to support for the license type. This change requires no Rust SDK update.

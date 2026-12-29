@@ -29,6 +29,7 @@ type Offer = {
   total: number;
 };
 type Catalog = {
+  canRedeem?: boolean;
   channelModes?: Record<string, string>;
   alipayQrAuto?: boolean;
   channels?: string[];
@@ -305,6 +306,7 @@ export function PurchasePanel({
   const [choice, chooseChannel] = useState("");
   const channel = channels.includes(choice) ? choice : channels[0];
   const mode = modeOf(channel);
+  const canRedeem = !ticket && !extension && catalog?.canRedeem === true;
   const autoQrLabel = t(
     "支付宝扫码 · 自动查账",
     "Alipay QR · automatic verification",
@@ -939,6 +941,25 @@ export function PurchasePanel({
             </section>
           ) : (
             <>
+              {canRedeem && (
+                <div className="cherry-redeem">
+                  <a
+                    href={gateway + "/api/redeem"}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    referrerPolicy="no-referrer"
+                  >
+                    {t("用折扣码兑换授权", "Redeem a license code")}
+                    <span aria-hidden="true"> ↗</span>
+                  </a>
+                  <small>
+                    {t(
+                      "在新标签页领取授权文件，再回到这里导入。",
+                      "Download the license in a new tab, then return here to import it.",
+                    )}
+                  </small>
+                </div>
+              )}
               {!ticket && renew && (
                 <button
                   type="button"
@@ -989,7 +1010,8 @@ export function PurchasePanel({
                   )}
                 </div>
               )}
-              {(order?.mode ?? (channel ? mode : undefined)) === "sandbox" && (
+              {(order?.mode ?? (channel && offer ? mode : undefined)) ===
+                "sandbox" && (
                 <strong>
                   {t(
                     "沙箱测试 · 测试授权不能用于正式版",
@@ -1329,7 +1351,7 @@ export function PurchasePanel({
               {!ticket && offer && channels.length === 0 && (
                 <p>{t("暂未开放收款", "Checkout is not available yet")}</p>
               )}
-              {!ticket && catalog && !offer && (
+              {!ticket && catalog && !offer && !canRedeem && (
                 <p>{t("暂无可购版本", "No offers available")}</p>
               )}
               {!error && !order && !catalog && (
@@ -1643,7 +1665,9 @@ export function PurchasePanel({
           {error && <p role="alert">{error}</p>}
           {contact &&
             (unavailable ||
-              (!ticket && (!catalog?.items.length || !channels.length))) && (
+              (!ticket &&
+                !canRedeem &&
+                (!catalog?.items.length || !channels.length))) && (
               <div className="cherry-contact">
                 <span>
                   {t(
