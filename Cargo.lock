@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "cherrystore-sdk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -173,6 +173,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "vouchkit-client",
  "vouchkit-core",
 ]

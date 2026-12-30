@@ -40,6 +40,14 @@ details.cherry-buy {
   cursor: pointer;
   font-weight: 600;
 }
+.cherry-buy :is(button, a, input, select, summary):focus-visible {
+  outline: 2px solid #3684cb;
+  outline-offset: 2px;
+}
+.cherry-buy button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
 .cherry-buy form button,
 .cherry-buy section button:first-of-type:not(:last-child) {
   background: #176154;
@@ -58,7 +66,8 @@ details.cherry-buy {
   font-size: 13px;
   cursor: pointer;
 }
-.cherry-buy label.agree input[type="checkbox"] {
+.cherry-buy label.agree input[type="checkbox"],
+.cherry-buy .cherry-bundles input[type="radio"] {
   width: 18px;
   min-height: 18px;
   height: 18px;
@@ -66,6 +75,26 @@ details.cherry-buy {
   margin-top: 2px;
   padding: 0;
   appearance: auto;
+}
+.cherry-buy .cherry-bundles {
+  min-width: 0;
+  margin: 0;
+  padding: 4px 12px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+.cherry-bundles legend {
+  padding-inline: 4px;
+}
+.cherry-buy .cherry-bundles label {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 40px;
+  cursor: pointer;
+}
+.cherry-bundles b {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .purchase-terms {
   margin-block: 12px;
@@ -132,9 +161,13 @@ details.cherry-buy {
   border: 1px solid currentColor;
   border-radius: 10px;
 }
+.cherry-buy .cherry-confirm button {
+  background: transparent;
+  color: inherit;
+}
 .cherry-buy .cherry-confirm button:last-child {
-  color: #b42335;
-  color: light-dark(#b42335, #ffabb4);
+  color: white;
+  background: #a62436;
 }
 .cherry-banner {
   --ink: #37465c;
@@ -265,7 +298,8 @@ details.cherry-buy {
   gap: 10px;
   flex-wrap: wrap;
 }
-.cherry-device > div:first-child {
+.cherry-device > div:first-child,
+.cherry-device > small {
   flex: 1 1 18rem;
   min-width: 0;
 }

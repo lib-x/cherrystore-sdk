@@ -107,6 +107,9 @@ impl<P: Product> Purchase<P> {
         ))
     }
     pub fn verify(&self, path: &Path, time: u64) -> Result<Access> {
+        self.verified_device(path, time).map(|(access, _)| access)
+    }
+    fn verified_device(&self, path: &Path, time: u64) -> Result<(Access, DeviceKey)> {
         let (verifier, mut access) = self.claims(time)?;
         let device = DeviceKey::load_file(path)?;
         let mut opts = Self::options(time)?;
@@ -136,7 +139,7 @@ impl<P: Product> Purchase<P> {
         ensure!(
             access.until <= access.paid_until && access.until <= p.issued_at.saturating_add(604800)
         );
-        Ok(access)
+        Ok((access, device))
     }
     fn endpoint(id: [u8; 16]) -> Result<String> {
         let url = reqwest::Url::parse(P::GATEWAY)?;

@@ -19,8 +19,18 @@ type Renewal = {
   email: string;
   end: number;
 };
+type Bundle = {
+  id: string;
+  revision: string;
+  quantity: number;
+  total: number;
+  giftLabel: string;
+  giftDays: number;
+  giftQuantity: number;
+};
 type Offer = {
   renewTotal?: number;
+  bundles?: Bundle[];
   sku: PackageIdentity & {
     days: number;
     machine_bound?: boolean;
@@ -30,6 +40,7 @@ type Offer = {
 };
 type Catalog = {
   canRedeem?: boolean;
+  canManageLicenses?: boolean;
   channelModes?: Record<string, string>;
   alipayQrAuto?: boolean;
   channels?: string[];
@@ -40,6 +51,7 @@ type Ticket = { id: string; token: string };
 type PriceRow = { id: string; label: string; days: number; total: number };
 type Order = {
   renewal?: boolean;
+  bundle?: Bundle;
   end?: number;
   editions?: PriceRow[];
   sku: string;
@@ -185,7 +197,11 @@ export function PurchasePanel({
   owner?: string;
 } & ServerDevice) {
   const [unavailable, setUnavailable] = useState(false);
-  async function request<T>(path: string, data?: object): Promise<T> {
+  async function request<T>(
+    path: string,
+    data?: object,
+    background = false,
+  ): Promise<T> {
     let r: Response;
     let v;
     try {
@@ -208,11 +224,13 @@ export function PurchasePanel({
       if (path.startsWith("/products/") && !Array.isArray(v?.items))
         throw new Error("Invalid catalog");
     } catch {
-      showQr(undefined);
-      setUnavailable(true);
+      if (!background) {
+        showQr(undefined);
+        setUnavailable(true);
+      }
       throw new TypeError("Store unavailable");
     }
-    setUnavailable(false);
+    if (!background) setUnavailable(false);
     if (path === "/quote" && !r.ok)
       throw new Error(
         "Invalid or expired discount code / 折扣码无效、过期或不适用",
@@ -220,7 +238,7 @@ export function PurchasePanel({
     if (!r.ok)
       throw Error(
         path.startsWith("/transfer/") && en
-          ? "Transfer unavailable. Check the email, code, host and mail service."
+          ? "Transfer or import failed. Check the email, code, host and mail service."
           : v.error || r.statusText,
       );
     return v;
@@ -274,6 +292,20 @@ export function PurchasePanel({
   const offer = extension
     ? offers?.find((o) => o.sku.id === extension.sku)
     : offers?.[index];
+  // Never silently switch a buyer to a revised bundle or one on another SKU.
+  const [bundleChoice, pickBundle] = useState("");
+  const bundles =
+    !extension && Array.isArray(offer?.bundles) ? offer.bundles : [];
+  const bundleKey = (b: Bundle) =>
+    JSON.stringify([offer?.sku.id, b.id, b.revision]);
+  const bundle = bundles.find((b) => bundleKey(b) === bundleChoice);
+  function changeBundle(value: string) {
+    pickBundle(value);
+    setQuote(undefined);
+    setSentTo("");
+    setCode("");
+    report("");
+  }
   // Renewals always inherit the original order, not the live offer's policy.
   const binding = !extension && offer?.sku.machine_bound === true;
   const limit = offer?.sku.device_limit ?? 1;
@@ -286,10 +318,8 @@ export function PurchasePanel({
   function resetOffer(value?: Renewal) {
     extend(value ? { value, grant: releaseId } : undefined);
     pick(0);
-    setQuote(undefined);
-    setCode("");
+    changeBundle("");
     chooseChannel("");
-    report("");
   }
   const names: Record<string, string> = {
     alipay: t("支付宝自动收款", "Alipay checkout"),
@@ -318,6 +348,27 @@ export function PurchasePanel({
   const channel = channels.includes(choice) ? choice : channels[0];
   const mode = modeOf(channel);
   const canRedeem = !ticket && !extension && catalog?.canRedeem === true;
+  const manageLicenses = catalog?.canManageLicenses === true && (
+    <a
+      href={gateway + "/api/licenses"}
+      target="_blank"
+      rel="noopener noreferrer"
+      referrerPolicy="no-referrer"
+    >
+      {t("授权管理与领取赠品", "Manage licenses and claim gifts")}
+      <span aria-hidden="true"> ↗</span>
+    </a>
+  );
+  function bundleLabel(b: Bundle, days: number) {
+    return t(
+      `买 ${b.quantity} 份 × ${days} 天，送 ${b.giftLabel} ${b.giftQuantity} 份 × ${b.giftDays} 天`,
+      `Buy ${b.quantity} × ${days} days, get ${b.giftQuantity} × ${b.giftDays} days of ${edition(b.giftLabel)}`,
+    );
+  }
+  const bundleTerms = t(
+    "每份授权独立，期限均自支付日起算。首份用于本机，其余授权和赠品请用购买邮箱在「授权管理与领取赠品」中领取。",
+    "Each license starts on the payment date. The first is for this server. Use your purchase email under Manage licenses and claim gifts to collect the rest and your gifts.",
+  );
   const autoQrLabel = t(
     "支付宝扫码 · 自动查账",
     "Alipay QR · automatic verification",
@@ -332,6 +383,14 @@ export function PurchasePanel({
     message: string;
     perform: () => Promise<void>;
   }>();
+  const promptTrigger = useRef<HTMLButtonElement>(null);
+  const restoreTrigger = useRef(false);
+  useEffect(() => {
+    if (restoreTrigger.current) {
+      restoreTrigger.current = false;
+      promptTrigger.current?.focus();
+    }
+  }, [prompt]);
   function confirmation() {
     if (!prompt) return null;
     return (
@@ -339,7 +398,10 @@ export function PurchasePanel({
         title={prompt.title}
         message={prompt.message}
         back={t("返回", "Go back")}
-        dismiss={() => ask(undefined)}
+        dismiss={() => {
+          restoreTrigger.current = true;
+          ask(undefined);
+        }}
         accept={() => {
           ask(undefined);
           void run(prompt.perform);
@@ -392,30 +454,40 @@ export function PurchasePanel({
     total: number,
     sandbox: boolean,
     { preview = false, qrDiscount = 0, stopped = false } = {},
+    packageDeal?: Bundle,
   ) {
     const current = rows.find((r) => r.id === selected);
     return (
       <div className="cherry-prices">
-        <b>
-          {preview
-            ? t("各版本售价", "Edition prices")
-            : t("申请时各版本售价", "Edition prices at submission")}
-        </b>
-        {rows.map((r) => (
-          <div
-            key={r.id}
-            className="cherry-price-row"
-            aria-current={r.id === selected ? "true" : undefined}
-          >
-            <span>
-              {r.id === selected ? t("已选 · ", "Selected · ") : ""}
-              {edition(r.label)} · {r.days}
-              {t(" 天", " days")}
-            </span>
-            <span>{money(r.total)}</span>
+        {packageDeal ? (
+          <div className="cherry-price-row">
+            <b>{t("买赠套餐总价", "Bundle price")}</b>
+            <span>{money(packageDeal.total)}</span>
           </div>
-        ))}
-        {current && current.total > total + qrDiscount && (
+        ) : (
+          <>
+            <b>
+              {preview
+                ? t("各版本售价", "Edition prices")
+                : t("申请时各版本售价", "Edition prices at submission")}
+            </b>
+            {rows.map((r) => (
+              <div
+                key={r.id}
+                className="cherry-price-row"
+                aria-current={r.id === selected ? "true" : undefined}
+              >
+                <span>
+                  {r.id === selected ? t("已选 · ", "Selected · ") : ""}
+                  {edition(r.label)} · {r.days}
+                  {t(" 天", " days")}
+                </span>
+                <span>{money(r.total)}</span>
+              </div>
+            ))}
+          </>
+        )}
+        {!packageDeal && current && current.total > total + qrDiscount && (
           <div className="cherry-price-row">
             <span>{t("折扣码减免", "Coupon discount")}</span>
             <span>−{money(current.total - total - qrDiscount)}</span>
@@ -446,10 +518,15 @@ export function PurchasePanel({
                   "同额订单可能有额外优惠。请在提交后核对最终应付金额。",
                   "A small QR discount may apply. Check the final amount after submitting.",
                 )
-              : t(
-                  "静态收款码不会自动填写金额。请只转本次应转金额，其他版本价格仅供对照。",
-                  "Enter only the transfer amount shown above. Static QR codes do not fill it in. Other editions are for comparison.",
-                )}
+              : packageDeal
+                ? t(
+                    "静态收款码不会自动填写金额。请只转本次应转金额。",
+                    "Enter only the transfer amount shown above. Static QR codes do not fill it in.",
+                  )
+                : t(
+                    "静态收款码不会自动填写金额。请只转本次应转金额，其他版本价格仅供对照。",
+                    "Enter only the transfer amount shown above. Static QR codes do not fill it in. Other editions are for comparison.",
+                  )}
           </small>
         )}
       </div>
@@ -484,10 +561,14 @@ export function PurchasePanel({
     total: number;
   }>();
   const applied =
-    quote && quote.sku === offer?.sku.id && quote.code === code.trim()
+    !bundle &&
+    quote &&
+    quote.sku === offer?.sku.id &&
+    quote.code === code.trim()
       ? quote
       : undefined;
-  const needsQuote = !!code.trim() && !applied;
+  const needsQuote = !bundle && !!code.trim() && !applied;
+  const due = bundle?.total ?? applied?.total ?? offer?.total ?? 0;
 
   const states: Record<string, string> = {
     renewed: t("已续期", "Renewed"),
@@ -529,6 +610,20 @@ export function PurchasePanel({
     }
   }
   const [moving, move] = useState(false);
+  // A resumed order has no catalog yet. Fetch capabilities separately: failure
+  // must not interrupt status polling, hide the QR code or prevent delivery.
+  useEffect(() => {
+    if (!open || catalog || (!ticket && !moving)) return;
+    let stop = false;
+    void request<Catalog>("/products/" + product, undefined, true)
+      .then((c) => {
+        if (!stop) set(c);
+      })
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+  }, [open, catalog, ticket, moving, product, gateway]);
   useEffect(() => {
     if (!open || processing || moving) return;
     let stop = false,
@@ -596,9 +691,11 @@ export function PurchasePanel({
   type Grant = {
     id: string;
     grant: string;
-    domain: string;
+    domain?: string;
     label: string;
     end: number;
+    released?: boolean;
+    machineBound?: boolean;
   };
   const [recipient, sendTo] = useState("");
   const [choices, choose] = useState<{
@@ -610,6 +707,8 @@ export function PurchasePanel({
   const [moved, deliver] = useState<{ vk: object; mode: string }>();
   const [selected, select] = useState(0);
   const current = choices?.items[selected];
+  const released = current?.released === true;
+  const machineBound = current?.machineBound === true;
   useEffect(() => {
     ask(undefined);
   }, [open, moving, ticket?.id, order?.state, current?.grant]);
@@ -626,7 +725,10 @@ export function PurchasePanel({
       }}
     >
       <summary>
-        {t("购买、续期或迁移授权", "Buy, renew or transfer a license")}
+        {t(
+          "购买、续期、邮箱导入 / 迁移授权",
+          "Buy, renew, import by email or transfer a license",
+        )}
       </summary>
       <DevicePanel
         open={open}
@@ -693,12 +795,12 @@ export function PurchasePanel({
           </details>
           <button
             type="button"
+            aria-expanded={moving}
             disabled={busy || !!prompt}
             onClick={() => {
               resetOffer();
               hidePaymentCode();
               move(!moving);
-              report("");
               sendTo("");
               choose(undefined);
               deliver(undefined);
@@ -707,23 +809,31 @@ export function PurchasePanel({
           >
             {moving
               ? t("返回购买", "Back to purchase")
-              : t("我的授权 · 邮箱验证", "My licenses · Verify email")}
+              : t("邮箱导入 / 迁移授权", "Import by email / Transfer license")}
           </button>
+          {manageLicenses && (moving || !order?.bundle) && (
+            <div className="cherry-redeem">{manageLicenses}</div>
+          )}
           {moving ? (
             <section>
               <p>
                 {t(
-                  "通过购买邮箱查看在线授权。同一实例可安装或切换正式授权。一机一码套餐请先释放旧设备，再联系商家签发新码。其他套餐仅在更换设备或绑定地址时迁移。迁移将撤销旧授权，保留原到期日。旧设备离线时最多还可用 7 天。",
-                  "Verify your purchase email to install or switch online licenses on this instance. For a machine-bound plan, release the old server and ask the seller for a new code. For other plans, transfer only when changing the device or host. Transfer revokes the old license and preserves expiry. Offline devices may retain access for up to 7 days.",
+                  "验证购买邮箱后，可导入已释放的在线授权，也可在原实例安装或切换授权。更换设备或绑定地址时，可直接迁移普通授权，无需先释放。",
+                  "Verify your purchase email to import a released license, or install or switch licenses on the same server. To change servers or hosts, transfer a regular license directly without releasing it first.",
                 )}
               </p>
               {moved ? (
                 <>
-                  <b>
-                    {t(
-                      "已迁移，请保存新授权",
-                      "Transferred. Save the new license.",
-                    )}
+                  <b role="status">
+                    {released
+                      ? t(
+                          "已重新签发，请安装或下载新授权。",
+                          "License reissued. Install or download the new file.",
+                        )
+                      : t(
+                          "已迁移，请保存新授权",
+                          "Transferred. Save the new license.",
+                        )}
                   </b>
                   <a
                     href={
@@ -745,30 +855,52 @@ export function PurchasePanel({
                       {t("安装授权", "Install license")}
                     </button>
                   )}
+                  {choices && choices.items.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        // Consume only this grant, not its siblings or the email proof.
+                        choose({
+                          ...choices,
+                          items: choices.items.filter((_, i) => i !== selected),
+                        });
+                        select(0);
+                        deliver(undefined);
+                        report("");
+                      }}
+                    >
+                      {t(
+                        "保存后继续导入其他授权",
+                        "After saving, import another license",
+                      )}
+                    </button>
+                  )}
                 </>
               ) : choices ? (
                 current ? (
                   <form
+                    key="licenses"
                     onSubmit={(e) => {
                       e.preventDefault();
+                      if (prompt || busy || machineBound) return;
                       const domain = String(
                         new FormData(e.currentTarget).get("host"),
                       ).trim();
-                      if (
-                        prompt ||
-                        busy ||
-                        !e.currentTarget.querySelector("details[open]")
-                      )
-                        return;
+                      if (!domain) return;
                       ask({
-                        title: t("确认迁移", "Confirm transfer"),
-                        message:
-                          t(
-                            "将撤销旧授权并迁移到 ",
-                            "Revoke the previous license and transfer to ",
-                          ) +
-                          domain +
-                          "?",
+                        title: released
+                          ? t("确认导入", "Confirm import")
+                          : t("确认迁移", "Confirm transfer"),
+                        message: released
+                          ? t(
+                              `为 ${domain} 重新签发已释放的授权？原到期日不变。`,
+                              `Reissue the released license for ${domain}? The expiry stays the same.`,
+                            )
+                          : t(
+                              `将授权迁移到 ${domain}？旧授权将被撤销，原到期日不变。旧设备离线时最多还可用 7 天。`,
+                              `Transfer to ${domain}? This revokes the previous license and preserves expiry. Offline servers may retain access for up to 7 days.`,
+                            ),
                         perform: async () => {
                           const result = await request<{
                             vk: object;
@@ -779,6 +911,13 @@ export function PurchasePanel({
                             grant: current.grant,
                             domain,
                           });
+                          if (!result.vk)
+                            throw Error(
+                              t(
+                                "未收到授权文件",
+                                "Transfer returned no license file.",
+                              ),
+                            );
                           deliver(result);
                           if (ticket?.id === current.id) {
                             clearTicket();
@@ -792,14 +931,24 @@ export function PurchasePanel({
                     <label>
                       {t("选择授权", "Choose license")}
                       <select
+                        autoFocus
                         disabled={!!prompt || busy}
                         value={selected}
                         onChange={(e) => select(+e.target.value)}
                       >
                         {choices.items.map((o, i) => (
-                          <option key={o.id} value={i}>
-                            {edition(o.label)} · {masked(o.domain)} · …
-                            {o.id.slice(-6)}
+                          <option key={o.id + ":" + o.grant} value={i}>
+                            {edition(o.label)} ·{" "}
+                            {o.released === true
+                              ? t("已释放", "Released")
+                              : o.domain
+                                ? masked(o.domain)
+                                : "—"}
+                            {o.machineBound === true
+                              ? t(" · 一机一码", " · Machine-bound")
+                              : ""}{" "}
+                            · …{o.id.slice(-6)}
+                            {o.released && ` / …${o.grant.slice(-6)}`}
                           </option>
                         ))}
                       </select>
@@ -810,7 +959,9 @@ export function PurchasePanel({
                         en ? "en" : "zh-CN",
                       )}
                     </small>
-                    {choices.canInstall && choices.mode === "production" ? (
+                    {!released &&
+                    choices.canInstall &&
+                    choices.mode === "production" ? (
                       <>
                         <button
                           type="button"
@@ -856,36 +1007,55 @@ export function PurchasePanel({
                         )}
                       </small>
                     ) : null}
-                    <details key={current.grant}>
-                      <summary>
-                        {t("更换设备或绑定地址", "Change device or host")}
-                      </summary>
-                      <label>
+                    {machineBound ? (
+                      <p>
                         {t(
-                          "新域名或 IPv4（不含端口）",
-                          "New domain or IPv4 without port",
+                          "一机一码授权仅限原设备。更换设备请先释放旧设备，再联系商家签发新码。",
+                          "This license is machine-bound. To change servers, release the old server and ask the seller for a new code.",
                         )}
-                        <input
-                          name="host"
-                          readOnly={!!prompt}
-                          required
-                          defaultValue={host}
-                        />
-                      </label>
-                      {prompt ? (
-                        confirmation()
-                      ) : (
-                        <button disabled={busy}>
-                          {t("迁移并重新签发", "Transfer and reissue")}
-                        </button>
-                      )}
-                    </details>
+                      </p>
+                    ) : (
+                      <div key={current.grant} className="cherry-contact">
+                        <b>
+                          {released
+                            ? t(
+                                "已释放 · 重新导入，原到期日不变",
+                                "Released · Import without changing expiry",
+                              )
+                            : t("更换设备或绑定地址", "Change device or host")}
+                        </b>
+                        <label>
+                          {t(
+                            "目标域名或 IPv4（不含端口）",
+                            "Target domain or IPv4 without port",
+                          )}
+                          <input
+                            name="host"
+                            readOnly={!!prompt || busy}
+                            required
+                            defaultValue={host}
+                          />
+                        </label>
+                        {prompt ? (
+                          confirmation()
+                        ) : (
+                          <button ref={promptTrigger} disabled={busy}>
+                            {released
+                              ? t("导入已释放授权", "Import released license")
+                              : t("迁移并重新签发", "Transfer and reissue")}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </form>
                 ) : (
-                  <p>{t("没有可迁移的授权", "No eligible licenses")}</p>
+                  <p role="status">
+                    {t("没有可导入或迁移的授权", "No eligible licenses")}
+                  </p>
                 )
               ) : recipient ? (
                 <form
+                  key="otp"
                   onSubmit={(e) => {
                     e.preventDefault();
                     const code = new FormData(e.currentTarget).get("otp");
@@ -906,6 +1076,7 @@ export function PurchasePanel({
                       "If eligible, check your email for an 8-digit code valid for 10 minutes.",
                     )}
                     <input
+                      autoFocus
                       name="otp"
                       autoComplete="one-time-code"
                       inputMode="numeric"
@@ -926,6 +1097,7 @@ export function PurchasePanel({
                 </form>
               ) : (
                 <form
+                  key="email"
                   onSubmit={(e) => {
                     e.preventDefault();
                     const address = String(
@@ -943,6 +1115,7 @@ export function PurchasePanel({
                   <label>
                     {t("购买邮箱", "Purchase email")}
                     <input
+                      autoFocus
                       name="email"
                       type="email"
                       required
@@ -1060,8 +1233,15 @@ export function PurchasePanel({
                       sku: offer.sku.id,
                       deviceId: binding ? deviceId : undefined,
                       deviceLimit: binding ? limit : undefined,
-                      total: applied?.total ?? offer.total,
-                      code: code.trim(),
+                      total: due,
+                      ...(bundle
+                        ? {
+                            bundle: {
+                              id: bundle.id,
+                              revision: bundle.revision,
+                            },
+                          }
+                        : { code: code.trim() }),
                       days: offer.sku.days,
                       mode,
                       consent: fields.get("consent"),
@@ -1102,13 +1282,14 @@ export function PurchasePanel({
                     }
                     sku={offer.sku}
                   >
+                    {bundle && `${bundle.quantity} × `}
                     {offer.sku.days}
-                    {t(" 天", " days")} · {money(applied?.total ?? offer.total)}
+                    {t(" 天", " days")} · {money(due)}
                   </LicenseBanner>
                   <label>
                     {t("授权版本", "Edition")}
                     <select
-                      disabled={!!extension}
+                      disabled={busy || !!extension}
                       value={
                         extension
                           ? offers?.findIndex((o) => o.sku.id === extension.sku)
@@ -1116,13 +1297,17 @@ export function PurchasePanel({
                       }
                       onChange={(e) => {
                         pick(Number(e.target.value));
+                        pickBundle("");
                         setQuote(undefined);
                       }}
                     >
                       {offers?.map(({ sku, total }, i) => (
                         <option key={sku.id} value={i}>
-                          {edition(sku.label)} · {sku.days}
-                          {t(" 天", " days")} · {money(total)}
+                          {edition(sku.label)} ·{" "}
+                          {bundle && i === index && `${bundle.quantity} × `}
+                          {sku.days}
+                          {t(" 天", " days")} ·{" "}
+                          {money(bundle && i === index ? due : total)}
                           {!extension && sku.machine_bound
                             ? t(" · 一机一码", " · Machine-bound")
                             : ""}
@@ -1130,6 +1315,46 @@ export function PurchasePanel({
                       ))}
                     </select>
                   </label>
+                  {bundles.length > 0 && (
+                    <fieldset className="cherry-bundles" disabled={busy}>
+                      <legend>
+                        {t("普通购买或买赠套餐", "Single license or bundle")}
+                      </legend>
+                      <label>
+                        <input
+                          type="radio"
+                          name="bundle"
+                          value=""
+                          checked={!bundle}
+                          onChange={() => changeBundle("")}
+                        />
+                        <span>{t("普通购买", "Single license")}</span>
+                        <b>{money(offer.total)}</b>
+                      </label>
+                      {bundles.map((b) => (
+                        <label key={bundleKey(b)}>
+                          <input
+                            type="radio"
+                            name="bundle"
+                            value={b.id}
+                            checked={bundle === b}
+                            onChange={() => changeBundle(bundleKey(b))}
+                          />
+                          <span>{bundleLabel(b, offer.sku.days)}</span>
+                          <b>{money(b.total)}</b>
+                        </label>
+                      ))}
+                      {bundle && (
+                        <small role="status">
+                          {bundleTerms}{" "}
+                          {t(
+                            "买赠套餐不可使用折扣码。",
+                            "Discount codes do not apply to bundles.",
+                          )}
+                        </small>
+                      )}
+                    </fieldset>
+                  )}
                   {binding && (
                     <aside className="cherry-binding" role="status">
                       <b>
@@ -1139,8 +1364,8 @@ export function PurchasePanel({
                       <div>
                         {missingDevice
                           ? t(
-                              "请在目标服务器的管理员授权页确认设备码后购买。",
-                              "Purchase from the target server's admin page with its device code.",
+                              "无法确认设备码或名额。请在目标服务器的管理员授权页确认稳定设备码后购买，容器请只读挂载宿主标识。",
+                              "Cannot verify the device code or seat count. Check the code on the target server's admin page. In containers mount the host ID read-only.",
                             )
                           : t(
                               "下单会向商店发送上方设备码，首个注册码仅限本机。每台服务端使用独立注册码，释放后需重新签发。",
@@ -1175,19 +1400,21 @@ export function PurchasePanel({
                       "One server per license file. Activation and periodic renewal require Internet. Return here after payment.",
                     )}
                   </small>
-                  <label>
-                    {t("折扣码（可选）", "Discount code (optional)")}
-                    <input
-                      maxLength={32}
-                      value={code}
-                      onChange={(e) => {
-                        setCode(e.target.value);
-                        setQuote(undefined);
-                        report("");
-                      }}
-                      disabled={busy}
-                    />
-                  </label>
+                  {!bundle && (
+                    <label>
+                      {t("折扣码（可选）", "Discount code (optional)")}
+                      <input
+                        maxLength={32}
+                        value={code}
+                        onChange={(e) => {
+                          setCode(e.target.value);
+                          setQuote(undefined);
+                          report("");
+                        }}
+                        disabled={busy}
+                      />
+                    </label>
+                  )}
                   {needsQuote && (
                     <button
                       type="button"
@@ -1278,6 +1505,7 @@ export function PurchasePanel({
                     {t("付款方式", "Payment method")}
                     <select
                       name="channel"
+                      disabled={busy}
                       value={channel}
                       onChange={(e) => chooseChannel(e.target.value)}
                     >
@@ -1295,10 +1523,16 @@ export function PurchasePanel({
                       ))}
                     </select>
                   </label>
-                  {manual && applied?.total !== 0 && (
+                  {manual && due !== 0 && (
                     <div
                       className="cherry-contact"
-                      key={channel + mode + autoQr}
+                      key={JSON.stringify([
+                        channel,
+                        mode,
+                        autoQr,
+                        bundleChoice,
+                        due,
+                      ])}
                     >
                       {mode === "production" && channel === "email" && (
                         <span>
@@ -1315,9 +1549,10 @@ export function PurchasePanel({
                             total,
                           })),
                           offer.sku.id,
-                          applied?.total ?? offer.total,
+                          due,
                           mode === "sandbox",
                           { preview: true },
+                          bundle,
                         )}
                       <label className="agree">
                         <input name="manualConsent" type="checkbox" required />
@@ -1350,6 +1585,8 @@ export function PurchasePanel({
                         channel,
                         mode,
                         offer.sku.id,
+                        bundleChoice,
+                        due,
                         binding,
                         limit,
                         deviceId,
@@ -1368,7 +1605,7 @@ export function PurchasePanel({
                       : manual
                         ? t("提交授权申请", "Submit license request")
                         : t("创建订单", "Create order")}{" "}
-                    · {money(applied?.total ?? offer.total)}
+                    · {money(due)}
                   </button>
                 </form>
               )}
@@ -1387,6 +1624,13 @@ export function PurchasePanel({
                     {order.renewal ? t("续期", "Renewal") : t("新开", "New")} ·{" "}
                     {edition(order.label)} · {money(order.total)}
                   </b>
+                  {order.bundle && (
+                    <div className="cherry-contact">
+                      <b>{bundleLabel(order.bundle, order.days)}</b>
+                      <span>{bundleTerms}</span>
+                      {manageLicenses}
+                    </div>
+                  )}
                   <small>
                     {masked(order.domain)} ·{" "}
                     {manualOrder ? t("申请编号 ", "Request ID ") : ""}
@@ -1519,6 +1763,7 @@ export function PurchasePanel({
                               qrDiscount: scan?.discount,
                               stopped: stopPayment,
                             },
+                            order.bundle,
                           )}
                           {scan ? (
                             <>
@@ -1596,6 +1841,7 @@ export function PurchasePanel({
                       ) : (
                         <button
                           type="button"
+                          ref={promptTrigger}
                           disabled={busy}
                           onClick={() =>
                             ask({

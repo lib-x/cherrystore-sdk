@@ -55,3 +55,33 @@ Run `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`,
 If the catalog returns `canRedeem: true`, PurchasePanel links to the configured gateway's `/api/redeem` in a separate tab. No coupon, device, email, product, session, domain or return URL is in the link. The store handles the claim and download; users import the resulting file as before. Older gateways omit the flag. Older clients can still import files obtained directly from the store, subject to support for the license type. This change requires no Rust SDK update.
 
 Web v0.5.2 discards the pending renewal permit on release, on a change of the installed release ID, or when renewal becomes unavailable. Hosts should omit `releaseId` and `renew` if the current license or store status cannot be verified. Collapsing the panel does not drop a pending release. No gateway or Rust SDK upgrade is required.
+
+### Rust 0.4.0 / Web 0.6.0 — release and import, license management and bundles
+
+**Host integration.** Use Rust `0.4.0` with the React source tag `web-v0.6.0` for ordinary online release. The `release_id` / `release_device` API and `PurchasePanel` props are unchanged. Accept the **whole opaque target** in the authenticated administrator route, not just a 32-character string. Compare it to a fresh `release_id` from the installed document before release. Do not strip or add a prefix. The signed grant, not the request, chooses the operation:
+
+| Installed online grant | `releaseId` | POST suffix under `/api/license/{product}/{grant}/v1` |
+| --- | --- | --- |
+| Machine-bound | 32 lowercase hex digits | `/release-device` (unchanged) |
+| Ordinary | `online:` followed by 32 lowercase hex digits | `/release-license` |
+
+Both require a current verified lease and its local device private key. An ordinary grant works with `deviceId={null}` or no machine ID, including in containers. Its device signs `cherry-release-license-v1/{P::NAME}/{grant}/{at}/{sha256(lease)}` with the **bare** lowercase hex grant and lowercase hex digest of the exact lease text. The body remains `{lease, at, signature}`. Only a matching revocation proof clears the lease. Persist via the same compare-and-swap procedure described above, refresh local rights and **reject** the `releaseDevice` promise if release is unconfirmed. A timeout, unsupported route or missing proof is not success. Never fall back to the other protocol. Machine-bound seats still need a new code from the seller.
+
+**Import by email / Transfer license.** A buyer can release an ordinary license, then verify the purchase email on the target instance. `/transfer/verify` items can include `released` and `machineBound`. Released grants may have an empty domain: the panel asks for the target host, confirms `/transfer/confirm` with `{id, grant, token, domain}`, and offers download or production installation. Save the file before continuing to another grant with the same verification token. The token stays in memory; leaving the flow or reloading requires verification again. Active ordinary grants still support direct transfer without prior release. Same-server `/transfer/current` remains available when advertised for active production grants. Machine-bound grants cannot be rebound here. Missing flags preserve the legacy flow.
+
+**Bundles and pickup.** New purchases default to a single license. Each `/products/{product}` offer may advertise `bundles` with `{id, revision, quantity, total, giftLabel, giftDays, giftQuantity}`. Selecting one clears coupon verification and sends only `bundle: {id, revision}` plus the bundle `total` in cents and the usual checkout fields, **without** `code` or `email_code`. SKU `days` is per license, not multiplied by quantity. Renewals never submit a bundle. Receipts use the order's `bundle` snapshot and final `total`, including any separate QR adjustment, not current catalog prices. All terms start on the payment date. Install the first license on this server and claim the remaining copies and gifts with the purchase email.
+
+Only a top-level catalog `canManageLicenses: true` enables **Manage licenses and claim gifts**. The link opens the fixed gateway's `/api/licenses` without parameters, credentials in the URL, referrer or opener. On resume the panel checks the catalog independently; its failure must not block order status or delivery. Older gateways need not provide any new fields.
+
+**Local checks** (Node 20+, no new runtime JS dependencies; the browser test uses only mocked traffic):
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+npm install --no-save --no-package-lock react@18 react-dom@18 @types/react@18 typescript@5 esbuild playwright
+npx tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --jsx react-jsx Purchase.tsx
+npx playwright install chromium  # or set CHROME_PATH to an installed Chromium executable
+node --test tests/purchase.mjs
+```
+
+To exercise both release protocols on a system without a stable machine ID, point `CHERRYSTORE_MACHINE_ID_FILE` at an absolute path to a temporary test UUID file for `cargo test`. Do not deploy the test identifier.
